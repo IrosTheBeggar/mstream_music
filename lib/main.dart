@@ -365,6 +365,8 @@ class _MStreamAppState extends State<MStreamApp> with WidgetsBindingObserver {
         unawaited(PlaySync().drain(reason: 'connectivity', bypassBackoff: true));
         unawaited(ServerManager()
             .handleNetworkChange(reason: 'connectivity:$names'));
+        // A server the library copy stood in for is asked again now.
+        ServerManager().recheckOffline();
         // Add from YouTube: rows waiting for a connection poll, an offline
         // lookup runs again.
         YtdlHub().connectivityRestored();
