@@ -343,6 +343,15 @@ class Server {
       ? (federationPeerName ?? 'Peer $federationPeerId')
       : url;
 
+  /// The account this server is signed in as, for the UI's subtext. Null for
+  /// a public server (saved without credentials) and for a federated peer,
+  /// whose sign-in is its parent's — its row names the parent instead.
+  String? get displayUsername {
+    if (isFederated) return null;
+    final name = username?.trim();
+    return (name == null || name.isEmpty) ? null : name;
+  }
+
   /// Raw `server` string from `GET /api/` — display as reported, compare via
   /// ServerVersion.tryParse. Null means the server has never answered that
   /// endpoint, which puts it before 5.4.2 (see util/server_version.dart).
