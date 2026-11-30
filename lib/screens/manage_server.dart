@@ -195,8 +195,9 @@ class ManageServersScreen extends StatelessWidget {
   }
 
   // A modern server row, mirroring the playlist rows: an icon tile (tinted
-  // for the default server), the URL, a star marking the default, and the
-  // ⋮ menu. Tapping the row opens the edit screen.
+  // for the default server), the URL over the username it signs in as, a
+  // star marking the default, and the ⋮ menu. Tapping the row opens the edit
+  // screen.
   Widget _serverRow(BuildContext context, Server server, int index) {
     final l = AppLocalizations.of(context);
     final bool isDefault = index == 0;
@@ -258,6 +259,15 @@ class ManageServersScreen extends StatelessWidget {
                             : VelvetColors.textPrimary,
                       ),
                     ),
+                    // The account it signs in as; a public server has none.
+                    if (server.displayUsername != null)
+                      Text(
+                        server.displayUsername!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12, color: VelvetColors.textSecondary),
+                      ),
                     // A peer names the server it is reached through — or the
                     // one that stopped sharing it.
                     if (server.isFederated)

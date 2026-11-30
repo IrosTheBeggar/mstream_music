@@ -1052,7 +1052,21 @@ class _MStreamAppState extends State<MStreamApp> with WidgetsBindingObserver {
     final selected = server == ServerManager().currentServer;
     final color = selected ? VelvetColors.primary : VelvetColors.textPrimary;
     if (!server.isFederated) {
-      return Text(server.displayName, style: TextStyle(color: color));
+      final username = server.displayUsername;
+      if (username == null) {
+        return Text(server.displayName, style: TextStyle(color: color));
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(server.displayName, style: TextStyle(color: color)),
+          Text(username,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  TextStyle(fontSize: 11, color: VelvetColors.textSecondary)),
+        ],
+      );
     }
     final parent = server.parentServer?.displayName ?? server.federationParent;
     return Padding(

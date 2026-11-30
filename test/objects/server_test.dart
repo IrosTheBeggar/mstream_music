@@ -372,4 +372,31 @@ void main() {
       expect(Server.fromJson(k).ytdlJobs, isEmpty);
     });
   });
+
+  group('displayUsername', () {
+    test('is the saved username', () {
+      expect(
+          Server('https://m.example.com', 'alice', 'pw', 'jwt', 'm')
+              .displayUsername,
+          'alice');
+    });
+
+    test('is null for a public server (no or blank username)', () {
+      for (final name in [null, '', '  ']) {
+        expect(
+            Server('https://m.example.com', name, null, null, 'm')
+                .displayUsername,
+            isNull,
+            reason: 'username ${name == null ? 'null' : "'$name'"}');
+      }
+    });
+
+    test("is null for a federated peer, whose sign-in is its parent's", () {
+      final peer = Server('federated://home/3', 'alice', null, null, 'p')
+        ..federationParent = 'home'
+        ..federationPeerId = 3;
+      expect(peer.isFederated, isTrue);
+      expect(peer.displayUsername, isNull);
+    });
+  });
 }
