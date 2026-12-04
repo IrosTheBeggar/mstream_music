@@ -339,7 +339,9 @@ void main() {
   late Future<void> Function() restoreSettings;
 
   setUpAll(() async {
-    await MediaManager().start();
+    // Not MediaManager().start() alone: these tests queue and play at once,
+    // and must not race the handler's own start-up (see startMedia).
+    await startMedia();
     // Settled before any test sets a field: load() is memoized, and the arm
     // awaits it (loadPinnedSeeds), so a first read of auto_dj.json mid-test
     // would put the stored settings back over the ones the tests set.

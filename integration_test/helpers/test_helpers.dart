@@ -6,7 +6,19 @@
 // MaterialApp — so the app throws on its first frame without these.
 //
 // resetAppState wipes servers.json from disk and clears the singletons
-// that hold UI state across tests.
+// that hold UI state across tests. It also marks the one-shot WelcomeScreen
+// as already shown: `flutter test` reinstalls the app for every test file,
+// so each file starts as a first run, and the welcome would be pushed over
+// the home every journey starts from. A test of the welcome itself sets
+// SettingsManager().welcomeShown back to false after calling it.
+//
+// startMedia starts the audio service and waits for the handler's own
+// start-up to finish. Use it (not MediaManager().start()) in a test that
+// queues or plays straight away.
+//
+// pumpUntilFound pumps frames until a finder matches, for a screen that
+// never settles (a spinner that runs while it is up makes pumpAndSettle time
+// out after ten minutes).
 //
 // MockServer spins up an in-process dart:io HttpServer on emulator
 // loopback. Callers pass a map of path → handler; the server matches by
@@ -23,7 +35,7 @@
 // its response to stage a race.
 //
 // seedServer writes a single-server servers.json so MStreamApp's
-// initState loads it on startup, skipping the welcome screen.
+// initState loads it on startup and the home shows that server.
 //
 // buildSilentWav returns an in-memory 8-bit unsigned PCM WAV file
 // (mono, 8kHz). Avoids carrying a binary fixture in the repo.
@@ -32,14 +44,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'package:mstream_music/main.dart';
 import 'package:mstream_music/l10n/app_localizations.dart';
 import 'package:mstream_music/l10n/localizations_delegates.dart';
+import 'package:mstream_music/singletons/media.dart';
 import 'package:mstream_music/singletons/server_list.dart';
 import 'package:mstream_music/singletons/browser_list.dart';
+import 'package:mstream_music/singletons/settings.dart';
 
 Widget testApp() => MaterialApp(
       localizationsDelegates: appLocalizationsDelegates,
@@ -60,6 +75,34 @@ Future<void> resetAppState() async {
   ServerManager().currentServer = null;
   BrowserManager().browserCache.clear();
   BrowserManager().browserList.clear();
+  // Every test file runs on a fresh install, where the app would push its
+  // one-shot WelcomeScreen over the home (see the header comment). In memory
+  // only: nothing here writes settings.json.
+  SettingsManager().welcomeShown = true;
+}
+
+/// Starts the audio service and waits until the handler has finished starting.
+///
+/// MediaManager().start() returns as soon as the handler exists, with its
+/// audio-session set-up and first seed still running. A test that queues and
+/// plays inside that window has its load race the handler's seed, and one of
+/// the two aborts with just_audio's "Loading interrupted".
+Future<void> startMedia() async {
+  await MediaManager().start();
+  await MediaManager().audioHandler.initialized;
+}
+
+/// Pumps frames until [finder] matches or [timeout] passes; the caller's own
+/// expectation reports a miss. For a screen that never settles.
+Future<void> pumpUntilFound(
+  WidgetTester tester,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 10),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 typedef MockRoute = Object? Function(HttpRequest req);

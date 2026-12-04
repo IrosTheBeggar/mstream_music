@@ -132,13 +132,6 @@ void main() {
       await tester.pumpWidget(testApp());
       await tester.pumpAndSettle(const Duration(seconds: 5));
 
-      // A fresh install shows the one-time welcome screen over the home
-      // (SettingsManager.welcomeShown persists, so later runs skip it).
-      if (find.text('Skip').evaluate().isNotEmpty) {
-        await tester.tap(find.text('Skip'));
-        await tester.pumpAndSettle(const Duration(seconds: 2));
-      }
-
       // The card sits under Listen; scroll the home to it if the screen is
       // short.
       final card = find.text('Discover');
@@ -171,8 +164,10 @@ void main() {
       expect(tasteBodies.single.containsKey('filter'), isFalse);
 
       // In the browser, not a pushed screen: the home's cards are gone and
-      // the browser toolbar names the listing.
-      expect(find.text('Auto DJ', skipOffstage: false), findsNothing);
+      // the browser toolbar names the listing. Albums stands for the home's
+      // cards: its label is on the home and nowhere else ("Auto DJ" is also
+      // the split button on the mini player and the queue header).
+      expect(find.text('Albums', skipOffstage: false), findsNothing);
       // The bar: the window form and "More options"; no seed chips, no
       // subtitle, no counts.
       expect(find.text('Based on the last'), findsOneWidget);
@@ -224,7 +219,7 @@ void main() {
       expect(find.text('More options'), findsNothing);
       expect(find.text('Dawn Chorus'), findsNothing);
       expect(find.text('Discover', skipOffstage: false), findsOneWidget);
-      expect(find.text('Auto DJ', skipOffstage: false), findsOneWidget);
+      expect(find.text('Albums', skipOffstage: false), findsOneWidget);
 
       // Opening Discover again asks again, over the remembered window.
       if (card.evaluate().isEmpty) {

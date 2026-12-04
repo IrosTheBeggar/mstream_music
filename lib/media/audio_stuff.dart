@@ -182,6 +182,13 @@ class AudioPlayerHandler extends BaseAudioHandler
   // "Loading interrupted".
   final Completer<void> _initialized = Completer<void>();
 
+  /// Completes once start-up has finished (see [_initialized]). The app does
+  /// not use it: [restoreQueue] waits on the completer itself. It is for a
+  /// caller that drives the handler the moment it exists — the integration
+  /// tests queue and play right after `MediaManager().start()` — whose first
+  /// load would otherwise race the seed, the same way a restore would.
+  Future<void> get initialized => _initialized.future;
+
   // Android-only native equalizer, exposed for the EQ screen. Lives on the
   // local backend (null on non-Android / remote backends). eq_screen.dart
   // reads this via MediaManager().audioHandler.equalizer.
