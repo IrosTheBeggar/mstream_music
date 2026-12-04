@@ -20,7 +20,9 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(() async {
-    await MediaManager().start();
+    // Not MediaManager().start() alone: these tests queue and play at once,
+    // and must not race the handler's own start-up (see startMedia).
+    await startMedia();
   });
 
   Future<void> waitFor(bool Function() cond, String what,

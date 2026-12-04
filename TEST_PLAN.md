@@ -99,25 +99,30 @@ then have `ApiManager` call them. This is a cheap refactor (move code, no behavi
 - Test code lives in `integration_test/` (sibling of `test/`).
 
 **Shared infrastructure** lives in `integration_test/helpers/test_helpers.dart`:
-- `resetAppState()` — wipes `servers.json` and clears the singletons that hold UI state.
+- `resetAppState()` — wipes `servers.json`, clears the singletons that hold UI state, and marks the one-shot WelcomeScreen as already shown (see the fresh-install constraint below). A test of the welcome itself sets `SettingsManager().welcomeShown = false` after calling it.
 - `MockServer.start({...})` — spins up a `dart:io` HttpServer on emulator loopback. Always handles `/api/v1/ping` with a default response; callers add the routes they need. Returns an instance with `.url` and `.close()`.
-- `seedServer(url)` — writes a single-server `servers.json` so MStreamApp loads it at startup, skipping the welcome screen.
+- `seedServer(url)` — writes a single-server `servers.json` so MStreamApp loads it at startup and the home shows that server.
+- `startMedia()` — `MediaManager().start()` plus a wait for the handler's own start-up (`audioHandler.initialized`). Use it in a test that queues or plays straight away.
+- `pumpUntilFound(tester, finder)` — pumps frames until the finder matches, for a screen that never settles.
 
 **Constraints discovered while writing these:**
+- **Every test file runs on a fresh install.** `flutter test` uninstalls the app after each file, so each one starts as a first run with no `settings.json`: the app would push its one-shot WelcomeScreen over the home. `resetAppState()` handles it; a file that skips `resetAppState()` (`cold_start_test.dart` runs the real `main()`) has to expect the welcome.
+- **Don't queue and play right after `MediaManager().start()`.** It returns as soon as the handler exists, while the handler's start-up (audio session, first seed, saved EQ) is still running. A load issued in that window races the seed and one of the two aborts with just_audio's "Loading interrupted" — which also reaches the zone uncaught and fails the test. `startMedia()` waits it out, as `restoreQueue()` does in the app.
+- **`pumpAndSettle()` never returns on Add Server's Quick Connect tab** (it times out after ten minutes): the LAN search shows a spinner for as long as the tab is on screen, and with no server configured that is the tab the screen opens on. Use `pumpUntilFound()` until the Server URL tab is the one showing.
 - `audio_service` and `flutter_downloader` both assert single-init per process. `testWidgets` cases share a process, and re-pumping `MStreamApp` re-runs `initState` which re-initializes both — crashes the second test. Workaround: **one user-journey-style `testWidgets` per test file**. Each file gets its own `flutter test` driver entry and a fresh process. Cross-test sharing happens via `setUpAll` (e.g. `MediaManager().start()` once), not multiple cases.
 - For type=`'file'` DisplayItems with no metadata, the row title comes from `data.split('/').last` (i.e. the filename), **not** the JSON `name` field. Tests asserting on file-row text need to plan filepaths accordingly — see `search_test.dart`.
 
 **Targets** (in priority order — each catches a frequent regression source):
-- [x] **Cold start, no server** — `integration_test/cold_start_test.dart`.
-- [x] **Add server flow** — `integration_test/add_server_test.dart` (validation error + mock-server success in one journey).
+- [x] **Cold start, no server** — `integration_test/cold_start_test.dart`. A first run: the WelcomeScreen, then Skip to the browser's no-server row.
+- [x] **Add server flow** — `integration_test/add_server_test.dart` (welcome → Add Server → Server URL tab; validation error + mock-server success in one journey).
 - [x] **Browse albums** — `integration_test/browse_albums_test.dart`. Catches `/api/v1/db/albums` parsing regressions.
 - [x] **Browse artists with drill-down** — `integration_test/browse_artists_test.dart`. Tests `/api/v1/db/artists` then `/api/v1/db/artists-albums`.
 - [x] **Browse recently added** — `integration_test/browse_recent_test.dart`. Tests the metadata-bearing `/api/v1/db/recent/added` shape.
-- [x] **Browse rated** — `integration_test/browse_rated_test.dart`. Asserts each rated row renders its plain title plus the compact trailing rating readout (`rating/2`, e.g. 8 → "4").
+- [x] **Browse rated** — `integration_test/browse_rated_test.dart`. Asserts each rated row renders its plain title, and that the track sheet a hold opens shows the rating the server sent (`rating/2`, e.g. 8 → "4"). The row itself no longer carries a rating.
 - [x] **Search** — `integration_test/search_test.dart`. Covers the three parallel arrays (artists/albums/title) returned by `/api/v1/db/search`.
 - [x] **Browse album songs (drill-down)** — `integration_test/browse_album_songs_test.dart`. Albums → tap an album → POST `/api/v1/db/album-songs` returns metadata-bearing items.
 - [x] **Playback progress bar** — `integration_test/playback_progress_test.dart`. Mocks `/media/*` with an in-memory silent WAV (`buildSilentWav` helper), navigates Albums → album → song → play, samples the BottomBar's `WaveformProgress.progress` across 2s of real playback, asserts monotonic advance and value in [0, 1]. *Originally failed* — caught the `mediaItem.duration` propagation bug in `audio_stuff.dart`; fixed in commit 8741f1d (see "Bugs caught and fixed").
-- [x] **Create local playlist** — `integration_test/playlist_create_test.dart`. Opens drawer → Playlists → FAB → enters name → asserts the playlist renders and persists to `playlists.json`.
+- [x] **Create local playlist** — `integration_test/playlist_create_test.dart`. Opens drawer → Playlists → FAB → enters name → asserts the playlist renders and persists to `playlists.json`. **Skipped** while local playlists are hidden from the UI (the drawer has no Playlists entry); re-enable when they return.
 - [x] **Settings persistence** — `integration_test/settings_persist_test.dart`. Toggles the Transcode switch on the Settings screen, asserts it lands in `settings.json` and survives a `SettingsManager().load()` reload (i.e., a simulated app restart).
 - [ ] **Queue manipulation**: programmatically add 2 MediaItems to the queue, swipe to dismiss one, verify queue length goes to 1. Doesn't require playback.
 - [ ] **Auto DJ toggle**: enable Auto DJ via the BottomBar button, mock `/api/v1/db/random-songs`, verify a new MediaItem ends up in the queue.
