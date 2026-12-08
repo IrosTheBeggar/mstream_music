@@ -7016,6 +7016,60 @@ class AppLocalizationsEn extends AppLocalizations {
   String get peerRecsNextPreview => 'Next preview';
 
   @override
+  String get queueSavePlaylist => 'Save playlist';
+
+  @override
+  String get queueSaveEmptyBody => 'Add songs to the queue before saving it.';
+
+  @override
+  String get queueSaveBlockedTitle => 'Can\'t save this queue';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'The queue contains songs that are only on this device (not on any server). A playlist is saved on a server, so every song in the queue has to come from a single server.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'The queue mixes songs from $count servers ($names). A playlist is saved on one server, so every song has to come from a single server.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'The server \"$name\" is no longer in your server list. Re-add it to save its queue.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'Songs from a connected server can\'t go in a playlist — playlists stay on your own server.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return 'Replace \"$name\"?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Its songs will be replaced with the $count songs in the queue.',
+      one: 'Its songs will be replaced with the 1 song in the queue.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Replace';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'Saved the queue as $name';
+  }
+
+  @override
+  String get queueSaveFailed => 'Couldn\'t save the playlist.';
+
+  @override
   String get keepOffline => 'Keep offline';
 
   @override

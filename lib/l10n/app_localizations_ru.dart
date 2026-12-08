@@ -7250,6 +7250,63 @@ class AppLocalizationsRu extends AppLocalizations {
   String get peerRecsNextPreview => 'Следующий фрагмент';
 
   @override
+  String get queueSavePlaylist => 'Сохранить плейлист';
+
+  @override
+  String get queueSaveEmptyBody =>
+      'Добавьте треки в очередь перед сохранением.';
+
+  @override
+  String get queueSaveBlockedTitle => 'Не удаётся сохранить эту очередь';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'В очереди есть треки, которые находятся только на этом устройстве (ни на одном сервере). Плейлист хранится на сервере, поэтому все треки в очереди должны быть с одного сервера.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'В очереди смешаны треки с $count серверов ($names). Плейлист хранится на одном сервере, поэтому все треки должны быть с одного сервера.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'Сервера «$name» больше нет в вашем списке серверов. Добавьте его снова, чтобы сохранить его очередь.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'Треки с подключённого сервера нельзя добавить в плейлист — плейлисты остаются на вашем сервере.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return 'Заменить плейлист «$name»?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Его содержимое заменится очередью ($count трека).',
+      many: 'Его содержимое заменится очередью ($count треков).',
+      few: 'Его содержимое заменится очередью ($count трека).',
+      one: 'Его содержимое заменится очередью ($count трек).',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Заменить';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'Очередь сохранена как плейлист «$name»';
+  }
+
+  @override
+  String get queueSaveFailed => 'Не удалось сохранить плейлист.';
+
+  @override
   String get keepOffline => 'Хранить офлайн';
 
   @override

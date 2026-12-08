@@ -19,11 +19,16 @@ version: 0.41.0+60
 
 environment:
   # The sdk floor sets the Dart language version, so it stays at 3.12 rather
-  # than opting the code into Dart 3.13's language changes along with Flutter.
+  # than opting the code into each newer Dart's language changes along with
+  # Flutter.
   sdk: ">=3.12.0 <4.0.0"
-  # material_ui 1.4+, cupertino_ui 1.1.1+ and background_downloader 9.6 all
-  # need Flutter 3.47.
-  flutter: ">=3.47.0"
+  # 3.50.2 for its gen-l10n: from that release the generated
+  # lib/l10n/app_localizations.dart carries material_ui's delegate list, and
+  # lib/l10n/localizations_delegates.dart relies on it. An older Flutter
+  # would regenerate that file at `pub get` without those delegates, and a
+  # non-English device would get the grey screen of #169 back. Failing
+  # `pub get` there is the point of this floor.
+  flutter: ">=3.50.2"
 
 dependencies:
   flutter:
@@ -106,8 +111,9 @@ dependencies:
   library_mirror:
     path: packages/library_mirror
   material_ui: ^1.1.0
-  # Direct dependency (material_ui already pulls it in) for its
-  # GlobalCupertinoLocalizations - see lib/l10n/localizations_delegates.dart.
+  # Direct dependency (material_ui already pulls it in): the Auto DJ sheets
+  # use its timer picker and theme, and
+  # test/localizations_delegates_test.dart names its localization delegates.
   cupertino_ui: ^1.0.1
   flutter_local_notifications: ^23.0.2
 dev_dependencies:

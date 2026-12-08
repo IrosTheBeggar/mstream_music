@@ -7082,6 +7082,62 @@ class AppLocalizationsPt extends AppLocalizations {
   String get peerRecsNextPreview => 'Próxima prévia';
 
   @override
+  String get queueSavePlaylist => 'Salvar playlist';
+
+  @override
+  String get queueSaveEmptyBody => 'Adicione músicas à fila antes de salvá-la.';
+
+  @override
+  String get queueSaveBlockedTitle => 'Não é possível salvar esta fila';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'A fila contém músicas que estão apenas neste dispositivo (não em nenhum servidor). Uma playlist é salva em um servidor, então todas as músicas da fila precisam vir de um único servidor.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'A fila mistura músicas de $count servidores ($names). Uma playlist é salva em um servidor, então todas as músicas precisam vir de um único servidor.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'O servidor \"$name\" não está mais na sua lista de servidores. Adicione-o novamente para salvar a fila dele.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'Músicas de um servidor conectado não podem entrar em uma playlist — as playlists ficam no seu próprio servidor.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return 'Substituir \"$name\"?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'As músicas da playlist serão substituídas pela fila ($count músicas).',
+      one:
+          'As músicas da playlist serão substituídas pela fila ($count música).',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Substituir';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'Fila salva como $name';
+  }
+
+  @override
+  String get queueSaveFailed => 'Não foi possível salvar a playlist.';
+
+  @override
   String get keepOffline => 'Manter offline';
 
   @override

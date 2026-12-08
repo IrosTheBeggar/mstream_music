@@ -47,10 +47,12 @@ Future<void> addSongToPlaylistFlow(
 /// chosen/entered name, or null when dismissed. Used by Add to playlist
 /// (the track sheet's and the queue's: [addSongToPlaylistFlow]) and the
 /// sonic path screen's Save-as-playlist — both backing endpoints create
-/// missing playlists on the fly.
+/// missing playlists on the fly. [title] heads it (Add to playlist when
+/// null).
 class PlaylistPickerSheet extends StatelessWidget {
   final Server server;
-  const PlaylistPickerSheet({super.key, required this.server});
+  final String? title;
+  const PlaylistPickerSheet({super.key, required this.server, this.title});
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +66,7 @@ class PlaylistPickerSheet extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                l.trackAddToPlaylist,
+                title ?? l.trackAddToPlaylist,
                 style: TextStyle(
                   color: VelvetColors.textPrimary,
                   fontSize: 16,

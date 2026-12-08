@@ -7094,6 +7094,63 @@ class AppLocalizationsEs extends AppLocalizations {
   String get peerRecsNextPreview => 'Siguiente vista previa';
 
   @override
+  String get queueSavePlaylist => 'Guardar lista de reproducción';
+
+  @override
+  String get queueSaveEmptyBody =>
+      'Añade canciones a la cola antes de guardarla.';
+
+  @override
+  String get queueSaveBlockedTitle => 'No se puede guardar esta cola';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'La cola contiene canciones que solo están en este dispositivo (en ningún servidor). Una lista de reproducción se guarda en un servidor, así que todas las canciones de la cola deben provenir de un único servidor.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'La cola mezcla canciones de $count servidores ($names). Una lista de reproducción se guarda en un servidor, así que todas las canciones deben provenir de un único servidor.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'El servidor \"$name\" ya no está en tu lista de servidores. Vuelve a añadirlo para guardar su cola.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'Las canciones de un servidor conectado no pueden ir en una lista de reproducción — las listas se quedan en tu propio servidor.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return '¿Reemplazar \"$name\"?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Las canciones de la lista se reemplazarán por las $count canciones de la cola.',
+      one:
+          'Las canciones de la lista se reemplazarán por la canción de la cola.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Reemplazar';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'Cola guardada como $name';
+  }
+
+  @override
+  String get queueSaveFailed => 'No se pudo guardar la lista de reproducción.';
+
+  @override
   String get keepOffline => 'Guardar sin conexión';
 
   @override

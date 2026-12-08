@@ -7237,6 +7237,63 @@ class AppLocalizationsPl extends AppLocalizations {
   String get peerRecsNextPreview => 'Następny fragment';
 
   @override
+  String get queueSavePlaylist => 'Zapisz playlistę';
+
+  @override
+  String get queueSaveEmptyBody =>
+      'Dodaj utwory do kolejki przed jej zapisaniem.';
+
+  @override
+  String get queueSaveBlockedTitle => 'Nie można zapisać tej kolejki';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'Kolejka zawiera utwory, które znajdują się tylko na tym urządzeniu (na żadnym serwerze). Playlista jest zapisywana na serwerze, więc każdy utwór w kolejce musi pochodzić z jednego serwera.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'Kolejka miesza utwory z $count serwerów ($names). Playlista jest zapisywana na jednym serwerze, więc każdy utwór musi pochodzić z jednego serwera.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'Serwera „$name” nie ma już na twojej liście serwerów. Dodaj go ponownie, aby zapisać jego kolejkę.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'Utworów z połączonego serwera nie można dodać do playlisty — playlisty zostają na twoim serwerze.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return 'Zastąpić „$name”?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Utwory z playlisty zostaną zastąpione $count utworu z kolejki.',
+      many: 'Utwory z playlisty zostaną zastąpione $count utworami z kolejki.',
+      few: 'Utwory z playlisty zostaną zastąpione $count utworami z kolejki.',
+      one: 'Utwory z playlisty zostaną zastąpione $count utworem z kolejki.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Zastąp';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'Zapisano kolejkę jako $name';
+  }
+
+  @override
+  String get queueSaveFailed => 'Nie udało się zapisać playlisty.';
+
+  @override
   String get keepOffline => 'Zachowaj offline';
 
   @override

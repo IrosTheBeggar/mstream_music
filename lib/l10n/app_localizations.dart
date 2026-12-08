@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_de.dart';
@@ -86,8 +86,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -95,9 +94,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -10887,6 +10884,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Next preview'**
   String get peerRecsNextPreview;
+
+  /// Now-playing queue ⋮ menu: saves the whole queue as a playlist on the server its songs come from (the webapp's Save Playlist). Also heads the playlist picker it opens. Sentence case like the menu's other rows.
+  ///
+  /// In en, this message translates to:
+  /// **'Save playlist'**
+  String get queueSavePlaylist;
+
+  /// Save playlist blocker body when the queue is empty (its title is shareEmptyTitle, "Empty queue").
+  ///
+  /// In en, this message translates to:
+  /// **'Add songs to the queue before saving it.'**
+  String get queueSaveEmptyBody;
+
+  /// Save playlist blocker title when the queue can't become one playlist.
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t save this queue'**
+  String get queueSaveBlockedTitle;
+
+  /// Save playlist blocker: the queue has songs added from the device's own files.
+  ///
+  /// In en, this message translates to:
+  /// **'The queue contains songs that are only on this device (not on any server). A playlist is saved on a server, so every song in the queue has to come from a single server.'**
+  String get queueSaveLocalOnlyBody;
+
+  /// Save playlist blocker: the queue spans several servers. {count} is always 2 or more.
+  ///
+  /// In en, this message translates to:
+  /// **'The queue mixes songs from {count} servers ({names}). A playlist is saved on one server, so every song has to come from a single server.'**
+  String queueSaveMultiServerBody(int count, String names);
+
+  /// Save playlist blocker: the queue's server was removed from the server list.
+  ///
+  /// In en, this message translates to:
+  /// **'The server \"{name}\" is no longer in your server list. Re-add it to save its queue.'**
+  String queueSaveServerGoneBody(String name);
+
+  /// Save playlist blocker: the queue's songs are on a connected (federated) server; playlists can only be saved on the user's own server.
+  ///
+  /// In en, this message translates to:
+  /// **'Songs from a connected server can\'t go in a playlist — playlists stay on your own server.'**
+  String get queueSaveFederatedBody;
+
+  /// Confirm title when Save playlist picks a name the server already has: saving replaces that playlist's songs. {name} is the playlist's name.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace \"{name}\"?'**
+  String queueSaveReplaceTitle(String name);
+
+  /// Confirm body under queueSaveReplaceTitle: the playlist's current songs are replaced by the queue's. {count} is the number of songs in the queue (1 or more).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Its songs will be replaced with the 1 song in the queue.} other{Its songs will be replaced with the {count} songs in the queue.}}'**
+  String queueSaveReplaceBody(int count);
+
+  /// Confirm button: replace the existing playlist's songs with the queue.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace'**
+  String get queueSaveReplace;
+
+  /// Snackbar after the queue was saved as the playlist {name}.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved the queue as {name}'**
+  String queueSavedAs(String name);
+
+  /// Snackbar when the playlist save request fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the playlist.'**
+  String get queueSaveFailed;
 
   /// No description provided for @keepOffline.
   ///
