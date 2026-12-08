@@ -1348,7 +1348,13 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String libraryCopyFailed(int n) {
-    return '$n file non riusciti';
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n file non riusciti',
+      one: '$n file non riuscito',
+    );
+    return '$_temp0';
   }
 
   @override

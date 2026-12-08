@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:library_mirror/library_mirror.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../objects/server.dart';
@@ -27,6 +28,7 @@ class LibraryIndexManager {
   static const String dbFileName = 'library_index.db';
 
   LibraryIndex? _index;
+  String? _path;
   LibraryIndex? get index => _index;
   bool get available => _index != null;
 
@@ -35,10 +37,11 @@ class LibraryIndexManager {
   Future<void> open({String? path}) async {
     if (_index != null) return;
     try {
-      final p = path ??
+      final at = path ??
           '${(await getApplicationDocumentsDirectory()).path}/$dbFileName';
-      _index = LibraryIndex.open(p);
-      appLog('[index] open: $p');
+      _index = LibraryIndex.open(at);
+      _path = at;
+      appLog('[index] open: $at');
     } catch (e) {
       appLog('[index] unavailable: $e');
     }
@@ -47,74 +50,108 @@ class LibraryIndexManager {
   void close() {
     _index?.close();
     _index = null;
+    _path = null;
   }
 
-  /// One-time import of the downloads that predate the index: every file
-  /// under `<downloadDir>/media/<localname>` becomes a `manual` row (a user
-  /// asked for it, or it predates the auto ledger and is grandfathered as
-  /// manual). Rows that already exist — a download that completed first, or
-  /// the old auto ledger's entries ([adoptAutoLedger]) — keep their label.
-  /// Idempotent per server; a server whose location is unavailable right
-  /// now (SD card out) is retried on the next boot. The walk runs on a
-  /// worker isolate.
+  /// A bookkeeping write on behalf of something that must go on whatever
+  /// happens to it — a download that just landed, a server being removed.
+  /// The index is optional by design, so a write it cannot take (the disk is
+  /// full, the file is locked) is logged and never thrown at the caller.
+  void _write(String what, void Function(LibraryIndex ix) write) {
+    final ix = _index;
+    if (ix == null) return;
+    try {
+      write(ix);
+    } catch (e) {
+      appLog('[index] $what failed: $e');
+    }
+  }
+
+  /// Brings the index in step with each server's download tree — run at
+  /// every launch, off the critical path:
+  ///
+  ///  - a file under `<downloadDir>/media/<localname>` without a row gets
+  ///    one, as `manual`: a download that predates the index, or one that
+  ///    finished while the app was closed (nothing was listening, so nothing
+  ///    recorded it — and the offline lists would not show it). Rows that
+  ///    exist keep their label;
+  ///  - a row whose file is at another absolute path now is pointed at it:
+  ///    the whole tree moves whenever iOS gives the app a new container
+  ///    (every update), and a recorded path that no longer exists could
+  ///    never be deleted or evicted by it.
+  ///
+  /// A server whose location is unavailable right now (SD card out) is
+  /// simply looked at on the next launch. The walk and the comparison run
+  /// on a worker isolate with a connection of its own, so a library of tens
+  /// of thousands of files costs the UI nothing.
   Future<void> importExistingDownloads(
       {List<Server>? servers,
       Future<Directory?> Function(Server)? dirFor}) async {
     final ix = _index;
-    if (ix == null) return;
+    final dbPath = _path;
+    if (ix == null || dbPath == null) return;
     if (servers == null) await ServerManager().ensureLoaded();
-    final list = servers ?? ServerManager().serverList;
+    // A copy: servers are added and removed while the walks run.
+    final list = List<Server>.of(servers ?? ServerManager().serverList);
     final resolve = dirFor ?? _downloadDir;
     for (final s in list) {
-      if (ix.meta(s.localname, 'imported') != null) continue;
+      final name = s.localname;
       Directory? dir;
       try {
         dir = await resolve(s);
       } catch (e) {
-        appLog('[index] import skipped for ${s.localname}: $e');
+        appLog('[index] import skipped for $name: $e');
       }
       if (dir == null) continue;
-      final root = '${dir.path}/media/${s.localname}';
-      final found = await Isolate.run(() => walkDownloadTree(root));
-      final now = DateTime.now().millisecondsSinceEpoch;
-      ix.insertLocalsIfAbsent([
-        for (final f in found)
-          LocalFile(
-            server: s.localname,
-            path: f.$1,
-            localPath: f.$2,
-            size: f.$3,
-            mtime: f.$4,
-            state: LocalState.ok,
-            origin: LocalOrigin.manual,
-            verifiedAt: now,
-          ),
-      ]);
-      ix.setMeta(s.localname, 'imported', '${found.length}');
-      appLog('[index] imported ${found.length} existing downloads for '
-          '${s.localname}');
+      final root = '${dir.path}/media/$name';
+      try {
+        final r = await _reconcileOffThread(dbPath, name, root);
+        if (_index == null) return; // closed while the walk ran
+        if (ix.meta(name, 'imported') == null) {
+          ix.setMeta(name, 'imported', '${r.added}');
+        }
+        if (r.added > 0 || r.moved > 0) {
+          appLog('[index] $name: ${r.added} downloads recorded, '
+              '${r.moved} rows followed their files');
+        }
+      } catch (e) {
+        appLog('[index] import failed for $name: $e');
+      }
     }
   }
+
+  /// In a function of its own so the closure sent to the worker isolate
+  /// holds these three strings and nothing else from the caller's scope.
+  static Future<({int added, int moved})> _reconcileOffThread(
+          String dbPath, String server, String root) =>
+      Isolate.run(() => reconcileDownloadTree(dbPath, server, root));
 
   static Future<Directory?> _downloadDir(Server s) =>
       FileExplorer().getDownloadDir(s.storageMode, s.storageBasePath);
 
   /// The pre-A8 keep-queue-offline ledger, oldest first, becomes `auto`
-  /// rows: each entry whose file is still on disk is recorded — or
-  /// re-labelled, since the ledger knew what was auto and the import walk
-  /// did not — with a verification stamp that keeps the ledger's order.
-  /// Entries whose file is gone are dropped: nothing to evict.
-  void adoptAutoLedger(
+  /// rows: each entry whose file is on disk is recorded — or re-labelled,
+  /// since the ledger knew what was auto and the import walk did not — with
+  /// a verification stamp that keeps the ledger's order. Returns the entries
+  /// whose file was not found (by index into [entries]), for the caller to
+  /// decide: gone for good, or on a volume that is not there right now.
+  /// Throws without the index — there is nowhere to put them, and the
+  /// caller must not take that for done.
+  List<int> adoptAutoLedger(
       Iterable<({String server, String path, String localPath})> entries) {
     final ix = _index;
-    if (ix == null) return;
+    if (ix == null) throw StateError('library index unavailable');
     final list = entries.toList();
     final base = DateTime.now().millisecondsSinceEpoch - list.length;
     final rows = <LocalFile>[];
+    final missing = <int>[];
     for (var i = 0; i < list.length; i++) {
       final e = list[i];
       final st = File(e.localPath).statSync();
-      if (st.type != FileSystemEntityType.file) continue;
+      if (st.type != FileSystemEntityType.file) {
+        missing.add(i);
+        continue;
+      }
       rows.add(LocalFile(
         server: e.server,
         path: e.path,
@@ -127,6 +164,7 @@ class LibraryIndexManager {
       ));
     }
     ix.upsertLocals(rows);
+    return missing;
   }
 
   /// Every server's auto-downloaded rows, oldest first — the cap's eviction
@@ -137,40 +175,107 @@ class LibraryIndexManager {
   /// A download just landed at [localPath].
   void recordDownloaded(String server, String path, String localPath,
       {required bool auto}) {
-    final ix = _index;
-    if (ix == null) return;
     int? size, mtime;
     try {
       final st = File(localPath).statSync();
       size = st.size;
       mtime = st.modified.millisecondsSinceEpoch;
     } catch (_) {}
-    ix.upsertLocal(LocalFile(
-      server: server,
-      path: path,
-      localPath: localPath,
-      size: size,
-      mtime: mtime,
-      state: LocalState.ok,
-      origin: auto ? LocalOrigin.auto : LocalOrigin.manual,
-      verifiedAt: DateTime.now().millisecondsSinceEpoch,
-    ));
+    _write(
+        'recording a download',
+        (ix) => ix.upsertLocal(LocalFile(
+              server: server,
+              path: path,
+              localPath: localPath,
+              size: size,
+              mtime: mtime,
+              state: LocalState.ok,
+              origin: auto ? LocalOrigin.auto : LocalOrigin.manual,
+              verifiedAt: DateTime.now().millisecondsSinceEpoch,
+            )));
   }
 
-  /// A user explicitly downloaded a track the auto cache already held:
-  /// manual wins, so the row can never be evicted (mirrors the ledger).
+  /// A user explicitly downloaded a track the app already held on its own
+  /// account — in the keep-queue-offline cache, or as part of the library
+  /// copy: manual wins, so the file can never be evicted by the cap or
+  /// taken away when a Keep offline rule is switched off.
   void promoteToManual(String server, String path) =>
-      _index?.setOrigin(server, path, LocalOrigin.manual, ifOrigin: LocalOrigin.auto);
+      _write('promoting a download', (ix) {
+        ix.setOrigin(server, path, LocalOrigin.manual,
+            ifOrigin: LocalOrigin.auto);
+        ix.setOrigin(server, path, LocalOrigin.manual,
+            ifOrigin: LocalOrigin.mirror);
+      });
 
   /// The file at [localPath] is gone (user delete, cap eviction).
-  void forgetLocalPath(String? server, String localPath) =>
-      _index?.removeLocalByLocalPath(server, localPath);
+  void forgetLocalPath(String? server, String localPath) => _write(
+      'forgetting a file', (ix) => ix.removeLocalByLocalPath(server, localPath));
 
   /// The folder at [dirPath] is gone.
-  void forgetLocalUnder(String? server, String dirPath) =>
-      _index?.removeLocalUnder(server, dirPath);
+  void forgetLocalUnder(String? server, String dirPath) => _write(
+      'forgetting a folder', (ix) => ix.removeLocalUnder(server, dirPath));
 
-  void removeServer(String server) => _index?.removeServer(server);
+  void removeServer(String server) =>
+      _write('removing $server', (ix) => ix.removeServer(server));
+}
+
+/// The body of [LibraryIndexManager.importExistingDownloads] for one server,
+/// on a worker isolate: opens its own connection to the index at [dbPath]
+/// (WAL, so the UI's reads go on meanwhile), walks [root] and writes only
+/// the differences — rows for files that have none, and the recorded path
+/// of rows whose file is somewhere else now. Top-level and pure dart:io +
+/// SQLite so it can cross the isolate boundary.
+({int added, int moved}) reconcileDownloadTree(
+    String dbPath, String server, String root) {
+  final dir = Directory(root);
+  if (!dir.existsSync()) return (added: 0, moved: 0);
+  final ix = LibraryIndex.open(dbPath);
+  try {
+    final known = ix.localPaths(server);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final add = <LocalFile>[];
+    final move = <(String, String)>[];
+    for (final e in dir.listSync(recursive: true, followLinks: false)) {
+      if (e is! File) continue;
+      final data = _dataPathIn(root, e.path);
+      if (data == null) continue;
+      final recorded = known[data];
+      if (recorded == null) {
+        final st = e.statSync();
+        add.add(LocalFile(
+          server: server,
+          path: data,
+          localPath: e.path,
+          size: st.size,
+          mtime: st.modified.millisecondsSinceEpoch,
+          state: LocalState.ok,
+          origin: LocalOrigin.manual,
+          verifiedAt: now,
+        ));
+      } else if (recorded != p.normalize(e.path)) {
+        move.add((data, e.path));
+      }
+    }
+    if (add.isNotEmpty) ix.insertLocalsIfAbsent(add);
+    if (move.isNotEmpty) {
+      ix.transaction(() {
+        for (final (data, at) in move) {
+          ix.relocateLocal(server, data, at);
+        }
+      });
+    }
+    return (added: add.length, moved: move.length);
+  } finally {
+    ix.close();
+  }
+}
+
+/// The data path (`/<vpath>/<rel>`) of the file at [path] under [root], or
+/// null for the mirror engine's own temp / trash entries.
+String? _dataPathIn(String root, String path) {
+  final rel = path.substring(root.length).replaceAll('\\', '/');
+  if (rel.contains('/.mstream-')) return null;
+  return rel.startsWith('/') ? rel : '/$rel';
 }
 
 /// Every file under [root] (the `<downloadDir>/media/<localname>` tree) as
@@ -184,15 +289,10 @@ List<(String, String, int, int)> walkDownloadTree(String root) {
   final out = <(String, String, int, int)>[];
   for (final e in dir.listSync(recursive: true, followLinks: false)) {
     if (e is! File) continue;
-    final rel = e.path.substring(root.length).replaceAll('\\', '/');
-    if (rel.contains('/.mstream-')) continue;
+    final data = _dataPathIn(root, e.path);
+    if (data == null) continue;
     final st = e.statSync();
-    out.add((
-      rel.startsWith('/') ? rel : '/$rel',
-      e.path,
-      st.size,
-      st.modified.millisecondsSinceEpoch,
-    ));
+    out.add((data, e.path, st.size, st.modified.millisecondsSinceEpoch));
   }
   return out;
 }

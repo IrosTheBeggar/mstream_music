@@ -18,6 +18,14 @@ const Set<String> _avPlayerUnplayable = {
   'dsf', 'dff', // DSD
 };
 
+/// Whether AVPlayer can decode a file named [path], going by its extension
+/// (no extension = no reason to think not). Pure.
+bool avPlayerCanPlay(String path) {
+  final dot = path.lastIndexOf('.');
+  if (dot < 0) return true;
+  return !_avPlayerUnplayable.contains(path.substring(dot + 1).toLowerCase());
+}
+
 /// Whether [path] must be transcoded to play on iOS: AVPlayer can't decode
 /// its format and the server isn't known to lack ffmpeg (null = not pinged
 /// yet → optimistic, matching [buildServerStreamUrl]'s existing policy).

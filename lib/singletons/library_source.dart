@@ -328,5 +328,8 @@ class LocalLibrarySource implements LibrarySource {
         'genres': t.genres,
         'format': t.format,
         'file-size': t.size,
+        // The lyrics button follows this; the text itself is fetched on
+        // demand, once the server can be reached.
+        'has-lyrics': t.hasLyrics,
       });
 }

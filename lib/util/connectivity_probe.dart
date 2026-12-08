@@ -24,3 +24,17 @@ Future<bool> hasConnectivity({bool lanOnly = false}) async {
     return true;
   }
 }
+
+/// Whether the device is on Wi-Fi itself — not merely on a link that is as
+/// good as Wi-Fi (a wired one). The system's Wi-Fi-only holds (a download
+/// task's `requiresWiFi`) ask for exactly this transport, so a caller that
+/// wants "unmetered" asks [hasConnectivity] with `lanOnly`, and asks this
+/// before it passes the hold down. Fails open, like [hasConnectivity].
+Future<bool> onWifiTransport() async {
+  try {
+    final r = await Connectivity().checkConnectivity();
+    return r.contains(ConnectivityResult.wifi);
+  } catch (_) {
+    return true;
+  }
+}

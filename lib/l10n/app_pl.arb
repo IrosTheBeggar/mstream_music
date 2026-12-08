@@ -357,7 +357,7 @@
   "libraryCopyUnsupported": "Ten serwer nie oferuje synchronizacji biblioteki. Wymagany jest mStream 6.27 lub nowszy.",
   "libraryCopyNoLibraries": "Nie zgłoszono jeszcze żadnych bibliotek — otwórz serwer raz i wróć tutaj.",
   "libraryCopyNeverSynced": "Jeszcze nie zsynchronizowano",
-  "libraryCopyStatus": "Ostatnia synchronizacja {when} · {files} plików · {size}",
+  "libraryCopyStatus": "Ostatnia synchronizacja {when} · {files, plural, one{{files} plik} few{{files} pliki} many{{files} plików} other{{files} pliku}} · {size}",
   "libraryCopySyncing": "Synchronizowanie… {done} z {total}",
   "libraryCopyPreparing": "Sprawdzanie serwera…",
   "libraryCopySyncNow": "Synchronizuj teraz",

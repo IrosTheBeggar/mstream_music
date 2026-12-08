@@ -1304,7 +1304,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get mirrorRootHelp =>
-      'Uma pasta que já contém uma cópia desta biblioteca, mantida sincronizada por outra ferramenta (Syncthing, rclone, um NAS). Os ficheiros encontrados aí são reproduzidos a partir do disco. A app nunca escreve nela.';
+      'Uma pasta que já contém uma cópia desta biblioteca, mantida sincronizada por outra ferramenta (Syncthing, rclone, um NAS). Os arquivos encontrados nela são reproduzidos a partir do disco. O app nunca grava nela.';
 
   @override
   String get libraryCopyTitle => 'Cópia da biblioteca';
@@ -1315,7 +1315,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get libraryCopyKeepHelp =>
-      'Cada faixa é descarregada em qualidade original e mantida sincronizada: os ficheiros novos chegam, os alterados são substituídos e os eliminados no servidor passam algum tempo numa pasta de reciclagem.';
+      'Cada faixa é baixada na qualidade original e mantida sincronizada: arquivos novos chegam, os alterados são substituídos e os excluídos no servidor vão para uma lixeira por um tempo.';
 
   @override
   String get libraryCopyUnsupported =>
@@ -1323,34 +1323,47 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get libraryCopyNoLibraries =>
-      'Ainda não foram comunicadas bibliotecas — abra o servidor uma vez e volte.';
+      'Nenhuma biblioteca informada ainda — abra o servidor uma vez e volte.';
 
   @override
   String get libraryCopyNeverSynced => 'Ainda não sincronizado';
 
   @override
   String libraryCopyStatus(String when, int files, String size) {
-    return 'Última sincronização $when · $files ficheiros · $size';
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files arquivos',
+      one: '$files arquivo',
+      zero: '0 arquivos',
+    );
+    return 'Última sincronização $when · $_temp0 · $size';
   }
 
   @override
   String libraryCopySyncing(int done, int total) {
-    return 'A sincronizar… $done de $total';
+    return 'Sincronizando… $done de $total';
   }
 
   @override
-  String get libraryCopyPreparing => 'A verificar o servidor…';
+  String get libraryCopyPreparing => 'Verificando o servidor…';
 
   @override
   String get libraryCopySyncNow => 'Sincronizar agora';
 
   @override
   String libraryCopyFailed(int n) {
-    return '$n ficheiros falharam';
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n arquivos falharam',
+      one: '$n arquivo falhou',
+    );
+    return '$_temp0';
   }
 
   @override
-  String get libraryCopyFailedTitle => 'Ficheiros falhados';
+  String get libraryCopyFailedTitle => 'Arquivos com falha';
 
   @override
   String libraryCopyLastRunError(String error) {
@@ -1358,7 +1371,7 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
-  String get libraryCopyRetention => 'Manter os ficheiros eliminados durante';
+  String get libraryCopyRetention => 'Manter os arquivos excluídos por';
 
   @override
   String libraryCopyRetentionDays(int n) {
@@ -1369,11 +1382,11 @@ class AppLocalizationsPt extends AppLocalizations {
   String get libraryCopyRetentionForever => 'Para sempre';
 
   @override
-  String get libraryCopyWifiOnly => 'Apenas Wi-Fi';
+  String get libraryCopyWifiOnly => 'Somente Wi-Fi';
 
   @override
   String get libraryCopyDesktopNote =>
-      'Sincroniza enquanto a app estiver aberta.';
+      'Sincroniza enquanto o app estiver aberto.';
 
   @override
   String get offlineBrowseUnavailable =>
@@ -7145,7 +7158,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get keepOfflineHelp =>
-      'Transferido e mantido sincronizado neste dispositivo.';
+      'Baixado e mantido sincronizado neste dispositivo.';
 
   @override
   String get keepRatedTitle => 'Manter faixas avaliadas offline';
@@ -7163,17 +7176,17 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get keptOfflineNone =>
-      'Nada ainda. «Manter offline» está nos álbuns, artistas, playlists e pastas.';
+      'Nada ainda. \"Manter offline\" fica nos álbuns, artistas, playlists e pastas.';
 
   @override
-  String get keepQualityTitle => 'Qualidade dos itens guardados';
+  String get keepQualityTitle => 'Qualidade dos itens mantidos';
 
   @override
   String get keepQualityHelp =>
-      'Álbuns, artistas, playlists, pastas e músicas avaliadas guardados offline são armazenados nesta qualidade. As cópias da biblioteca inteira mantêm sempre os ficheiros originais.';
+      'Álbuns, artistas, playlists, pastas e músicas avaliadas mantidos offline são armazenados nesta qualidade. As cópias da biblioteca inteira sempre mantêm os arquivos originais.';
 
   @override
-  String get keepQualityOriginal => 'Ficheiros originais';
+  String get keepQualityOriginal => 'Arquivos originais';
 
   @override
   String keepQualityTier(String codec, int kbps) {
@@ -7187,7 +7200,7 @@ class AppLocalizationsPt extends AppLocalizations {
   String get browserBrowseOffline => 'Navegar offline';
 
   @override
-  String get browserBackOnline => 'Voltar a ficar online';
+  String get browserBackOnline => 'Voltar ao modo online';
 
   @override
   String get browserOfflineReady => 'Cópia local';
@@ -7196,17 +7209,24 @@ class AppLocalizationsPt extends AppLocalizations {
   String get browserOfflineNone => 'Ainda sem cópia';
 
   @override
-  String get browserOfflineOn => 'A usar a cópia local';
+  String get browserOfflineOn => 'Usando a cópia local';
 
   @override
   String get browserOfflineAuto => 'Servidor inacessível';
 
   @override
   String offlineHeaderStatus(int files, String size) {
-    return '$files ficheiros · $size';
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files arquivos',
+      one: '$files arquivo',
+      zero: '0 arquivos',
+    );
+    return '$_temp0 · $size';
   }
 
   @override
   String get keepFolderHelp =>
-      'Esta pasta e tudo o que contém, sincronizados neste dispositivo.';
+      'Esta pasta e tudo o que ela contém, mantidos sincronizados neste dispositivo.';
 }

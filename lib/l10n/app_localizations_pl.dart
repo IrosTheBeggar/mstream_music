@@ -1351,7 +1351,15 @@ class AppLocalizationsPl extends AppLocalizations {
 
   @override
   String libraryCopyStatus(String when, int files, String size) {
-    return 'Ostatnia synchronizacja $when · $files plików · $size';
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files pliku',
+      many: '$files plików',
+      few: '$files pliki',
+      one: '$files plik',
+    );
+    return 'Ostatnia synchronizacja $when · $_temp0 · $size';
   }
 
   @override

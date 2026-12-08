@@ -130,7 +130,10 @@ class DisplayItem {
       // Art the mirror cached serves offline and saves a round-trip online.
       final cached = ArtCache().pathFor(server!.localname, aaFile);
       if (cached != null) {
+        // The cache holds the medium size; a list row shows it at 56 logical
+        // pixels at most, so that is what it is decoded at.
         return Image.file(File(cached),
+            cacheWidth: artCacheSize(56),
             errorBuilder: (_, _, _) => icon ?? const SizedBox.shrink());
       }
       // A cover the server cannot serve (a cache that was cleared, a stale

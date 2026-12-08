@@ -16,8 +16,10 @@ import './log_manager.dart';
 import 'play_history.dart';
 import 'play_sync.dart';
 import './library_index.dart';
+import './mirror_manager.dart';
 import './outbox.dart';
 import '../build_variant.dart';
+import '../util/connectivity_probe.dart';
 import '../util/insecure_tls_channel.dart';
 import '../util/server_version.dart';
 import '../util/write_chain.dart';
@@ -339,8 +341,14 @@ class ServerManager {
       // stall the launch sweep for nothing. extendWhileDialing:false keeps
       // the bound real — the default re-arms for as long as a dial is in
       // flight.
-      if (identical(transport, currentServer) ||
-          identical(server, currentServer)) {
+      final browsed = identical(transport, currentServer) ||
+          identical(server, currentServer);
+      // Not waited on when the wait cannot help: a server already under
+      // suspicion (this is the confirming retry — another 12 s would only
+      // keep the copy away), or a phone with no network at all.
+      if (browsed &&
+          !_offlineSuspects.contains(server.localname) &&
+          await hasNetwork()) {
         await awaitTunnelReady(
             server: transport,
             timeout: const Duration(seconds: 12),
@@ -348,6 +356,11 @@ class ServerManager {
             caller: 'ping');
       }
       if (transport.tunnelPort == null) {
+        // For the server being browsed, no tunnel is no answer — the same
+        // as a failed ping, so its copy may stand in the same way. Any
+        // other Quick Connect server simply has no tunnel dialled: that
+        // says nothing about whether it can be reached.
+        if (browsed) _maybeAutoOffline(server);
         if (throwErr) throw Exception('iroh tunnel not connected');
         _pingPendingFor.add(server.localname); // re-run when the dial lands
         return;
@@ -359,9 +372,6 @@ class ServerManager {
       // route a federated server answers: /api/v1/ping is off the federation
       // allowlist and 403s a peer key.
       final info = await _fetchServerInfo(server);
-      _clearAutoOffline(server);
-      // Reachable: send what was written while it was not.
-      unawaited(OutboxManager().replay(server));
 
       final bool? prevAvail = server.transcodeAvailable;
       final String? prevCodec = server.transcodeDefaultCodec;
@@ -387,6 +397,7 @@ class ServerManager {
       // Copied: the fold edits the map in place.
       final Set<String> prevLibraries = server.autoDJPaths.keys.toSet();
       final bool? prevDiscoveryPath = server.discoveryPathAvailable;
+      final bool? prevSync = server.syncAvailable;
       final prevVersion = server.serverVersion;
 
       // Whichever payload carried the caller-scoped flags. A layered answer
@@ -412,6 +423,18 @@ class ServerManager {
         scoped = await _applyPing(server);
       }
 
+      // Only here has the SERVER answered: a layered /api body, or a ping
+      // that came back 200 (it throws otherwise). Something in front of it
+      // answering in its place — a reverse proxy's 502 or 404 while the
+      // backend is down, a captive portal's page — reaches this method too,
+      // through /api's "nothing to say" null, and must count as a failed
+      // ping: clearing the suspicion on it re-armed the retry on every
+      // cycle and never let the copy stand in, and replaying the outbox
+      // against it handed queued writes to whatever was answering.
+      _clearAutoOffline(server);
+      // Reachable: send what was written while it was not.
+      unawaited(OutboxManager().replay(server));
+
       // The version rides along with whichever shape answered — both carry
       // `server` — so it costs no extra round trip. Failure leaves the stored
       // value alone rather than blanking it: a momentary blip should not make
@@ -430,6 +453,9 @@ class ServerManager {
       // is restored — otherwise restore races the refresh and bakes in /media
       // URLs.
       if (server.serverVersion != prevVersion ||
+          // Library copy's flag is stored too: its screen and every Keep
+          // offline button read it before the first ping of a launch.
+          server.syncAvailable != prevSync ||
           server.transcodeAvailable != prevAvail ||
           server.transcodeDefaultCodec != prevCodec ||
           server.transcodeDefaultBitrate != prevBitrate ||
@@ -527,15 +553,26 @@ class ServerManager {
   final Set<String> _offlineSuspects = {};
   final Map<String, Timer> _offlineRetries = {};
 
-  /// Ping failed: if the index holds this server's library, browse it from
-  /// there until the server answers again — but only once a retry after
-  /// [autoOfflineRetry] has failed too; the first failure just schedules
-  /// it. Any successful ping clears the suspicion. Manual offline mode is
-  /// left as the user set it.
+  /// Whether the phone has any network at all; replaced in tests. Fails
+  /// open, like [hasConnectivity].
+  @visibleForTesting
+  static Future<bool> Function() hasNetwork = hasConnectivity;
+
+  /// Ping failed: if this device holds something of the server's library to
+  /// show, browse it from there until the server answers again — but only
+  /// once a retry after [autoOfflineRetry] has failed too; the first
+  /// failure just schedules it. Any successful ping clears the suspicion.
+  /// Manual offline mode is left as the user set it.
+  ///
+  /// "Something to show" is a track the offline lists would list — one the
+  /// manifest names AND that has a copy here — not merely an index: every
+  /// server that speaks the manifest gets one at launch, and a listener who
+  /// only streams would be switched to a library of empty lists with no
+  /// word on why. Without a copy the failed taps say what they always did.
   void _maybeAutoOffline(Server server) {
     if (server.browseOffline) return;
     final ix = LibraryIndexManager().index;
-    if (ix == null || ix.remoteCount(server.localname) == 0) return;
+    if (ix == null || !ix.hasOfflineTracks(server.localname)) return;
     final name = server.localname;
     if (_offlineRetries.containsKey(name)) return; // the retry is still due
     if (_offlineSuspects.add(name)) {
@@ -543,8 +580,27 @@ class ServerManager {
         _offlineRetries.remove(name);
         unawaited(getServerPaths(server));
       });
+      // One failure is a suspicion because a connection can be stale for a
+      // moment — but a phone with no network at all has nothing to be
+      // stale: the retry cannot be answered either, so the copy stands in
+      // now.
+      unawaited(_offlineNowIfNoNetwork(server));
       return;
     }
+    _goAutoOffline(server);
+  }
+
+  Future<void> _offlineNowIfNoNetwork(Server server) async {
+    if (await hasNetwork()) return;
+    final name = server.localname;
+    // Answered, switched or removed while the probe ran.
+    if (!_offlineSuspects.contains(name) || server.browseOffline) return;
+    _offlineRetries.remove(name)?.cancel();
+    _goAutoOffline(server);
+  }
+
+  void _goAutoOffline(Server server) {
+    final name = server.localname;
     _offlineSuspects.remove(name);
     server.browseOffline = true;
     server.offlineAuto = true;
@@ -572,15 +628,16 @@ class ServerManager {
     }
   }
 
-  /// Back to the server after browsing the copy by choice: the writes
-  /// queued meanwhile are sent, and a ping decides whether the server is
-  /// really there — one that is still unreachable flips straight back on
-  /// its own. A no-op when the copy is not being browsed.
+  /// Back to the server after browsing the copy by choice: a ping decides
+  /// whether the server is really there — one that is still unreachable
+  /// flips straight back on its own — and the writes queued meanwhile are
+  /// sent once it has answered ([getServerPaths] replays them), never
+  /// before: whatever else might answer at that address is not the server.
+  /// A no-op when the copy is not being browsed.
   void leaveOffline(Server s) {
     if (!s.browseOffline) return;
     s.browseOffline = false;
     s.offlineAuto = false;
-    unawaited(OutboxManager().replay(s));
     unawaited(getServerPaths(s));
     notifyServerChanged();
   }
@@ -939,7 +996,26 @@ class ServerManager {
   /// — the peer's own tunnel when it is worth dialing directly, plus the
   /// parent's while the peer is not direct yet (and whenever it is not),
   /// since the proxy path serves until then.
-  Set<Server> _tunnelTargets() {
+  /// Servers something other than the browser, the queue or the DJ is
+  /// talking to right now — a library-copy run — which keep their tunnel for
+  /// as long as that lasts ([holdTunnel] / [releaseTunnel]).
+  final Map<String, Server> _tunnelHolds = {};
+
+  /// Keeps [s]'s tunnel up — dialling it if nothing else had — until
+  /// [releaseTunnel]. A run for a Quick Connect server that is neither
+  /// browsed nor queued has no tunnel otherwise, and nothing would dial one.
+  void holdTunnel(Server s, {required String reason}) {
+    if (_tunnelHolds.containsKey(s.localname)) return;
+    _tunnelHolds[s.localname] = s;
+    unawaited(ensureTunnels(reason: 'hold:$reason'));
+  }
+
+  void releaseTunnel(Server s, {required String reason}) {
+    if (_tunnelHolds.remove(s.localname) == null) return;
+    unawaited(ensureTunnels(reason: 'release:$reason'));
+  }
+
+  Set<Server> _tunnelTargets({bool withHolds = true}) {
     final out = <Server>{};
     void add(Server? referenced) {
       if (referenced == null) return;
@@ -971,6 +1047,11 @@ class ServerManager {
     // session that may ask it keeps it up, and lets it go when it ends.
     for (final s in djFanOutServers()) {
       add(s);
+    }
+    if (withHolds) {
+      for (final s in _tunnelHolds.values) {
+        add(s);
+      }
     }
     return out;
   }
@@ -1076,17 +1157,36 @@ class ServerManager {
 
   /// The tunnel the status strip and the repair sheet talk about (see
   /// [bannerTargetAmong]).
-  Server? _bannerTarget() => bannerTargetAmong(
-        browsed: currentServer?.transportServer,
-        background: [
-          // A peer's handle that is still an ATTEMPT (dialing, or refused)
-          // serves nothing yet — the proxy does — so its state is not the
-          // user's problem and must not put Repair/Retry on the strip.
-          for (final h in _tunnels.values)
-            if (!h.server.isFederated || h.server.isDirect)
-              (server: h.server, status: _effectiveStatus(h)),
-        ],
-      );
+  Server? _bannerTarget() {
+    // A tunnel that is up — or failing to come up — only because a
+    // library-copy run asked for it serves nothing the user is looking at
+    // or listening to: its state must not put Connecting / Retry / Repair
+    // on the strip over the server they are actually using.
+    final Set<String> heldOnly;
+    if (_tunnelHolds.isEmpty) {
+      heldOnly = const {};
+    } else {
+      final used = {
+        for (final t in _tunnelTargets(withHolds: false)) t.localname
+      };
+      heldOnly = {
+        for (final name in _tunnelHolds.keys)
+          if (!used.contains(name)) name
+      };
+    }
+    return bannerTargetAmong(
+      browsed: currentServer?.transportServer,
+      background: [
+        // A peer's handle that is still an ATTEMPT (dialing, or refused)
+        // serves nothing yet — the proxy does — so its state is not the
+        // user's problem and must not put Repair/Retry on the strip.
+        for (final h in _tunnels.values)
+          if ((!h.server.isFederated || h.server.isDirect) &&
+              !heldOnly.contains(h.server.localname))
+            (server: h.server, status: _effectiveStatus(h)),
+      ],
+    );
+  }
 
   /// True when some tunnel has a server to serve. Drives the status strip,
   /// which must show for a background tunnel even while a standard server is
@@ -2462,10 +2562,26 @@ class ServerManager {
     // the same sweep.
     final orphans = federatedChildren(removeThisServer);
     serverList.removeWhere(orphans.contains);
-    // The index's rows for the removed servers go too; the files on disk are
-    // removeSyncedFiles' business, as before.
+    // The index's rows for the removed servers go too — now, so nothing
+    // lists them (a library-copy run still winding down clears what it
+    // writes meanwhile itself: MirrorManager.forget). Then the files, once
+    // that run has been stopped: what the copy kept for itself always (its
+    // trash, partials, cached covers — nothing could reach them again),
+    // the synced music — downloads and transcoded copies — only when the
+    // user ticked the box.
     for (final gone in [removeThisServer, ...orphans]) {
+      _tunnelHolds.remove(gone.localname);
+      _offlineSuspects.remove(gone.localname);
+      _offlineRetries.remove(gone.localname)?.cancel();
       LibraryIndexManager().removeServer(gone.localname);
+      unawaited(MirrorManager()
+          .forget(gone)
+          .then((_) =>
+              MirrorManager().deleteFiles(gone, downloads: removeSyncedFiles))
+          .catchError((Object err) {
+        appLog('[server] clearing ${gone.localname}\'s library copy '
+            'failed: $err');
+      }));
     }
     _serverListStream.sink.add(serverList);
     // Deleting a server also deletes its queued tracks — they can't stream
@@ -2857,6 +2973,10 @@ class ServerManager {
     server.noMkdir = null;
     server.supportedAudioFormats = null;
     server.statsVersion = null; // its plays post to the parent, whose flag governs
+    // The sync manifest is off the federation allowlist: a peer on 6.27+
+    // reports `sync` for itself, and Keep offline offered on that word
+    // could only ever fail with a 403.
+    server.syncAvailable = false;
     // autoDjGeneration is left as reported, like the raw engine flags. The
     // DJ's negatives ride random-songs and the embeddings route, which are
     // both allowlisted, so a peer that hosts or joins the DJ takes them on

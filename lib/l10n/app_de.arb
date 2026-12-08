@@ -357,11 +357,11 @@
   "libraryCopyUnsupported": "Dieser Server bietet keine Bibliothekssynchronisierung. Er benötigt mStream 6.27 oder neuer.",
   "libraryCopyNoLibraries": "Noch keine Bibliotheken gemeldet — den Server einmal öffnen und dann zurückkommen.",
   "libraryCopyNeverSynced": "Noch nicht synchronisiert",
-  "libraryCopyStatus": "Zuletzt synchronisiert {when} · {files} Dateien · {size}",
+  "libraryCopyStatus": "Zuletzt synchronisiert {when} · {files, plural, one{{files} Datei} other{{files} Dateien}} · {size}",
   "libraryCopySyncing": "Synchronisiere… {done} von {total}",
   "libraryCopyPreparing": "Server wird geprüft…",
   "libraryCopySyncNow": "Jetzt synchronisieren",
-  "libraryCopyFailed": "{n} Dateien fehlgeschlagen",
+  "libraryCopyFailed": "{n, plural, one{{n} Datei fehlgeschlagen} other{{n} Dateien fehlgeschlagen}}",
   "libraryCopyFailedTitle": "Fehlgeschlagene Dateien",
   "libraryCopyLastRunError": "Letzte Synchronisierung fehlgeschlagen: {error}",
   "libraryCopyRetention": "Gelöschte Dateien aufbewahren für",
@@ -1776,6 +1776,6 @@
   "browserOfflineNone": "Noch keine Kopie",
   "browserOfflineOn": "Lokale Kopie in Gebrauch",
   "browserOfflineAuto": "Server nicht erreichbar",
-  "offlineHeaderStatus": "{files} Dateien · {size}",
+  "offlineHeaderStatus": "{files, plural, one{{files} Datei} other{{files} Dateien}} · {size}",
   "keepFolderHelp": "Dieser Ordner mit allem darin, auf diesem Gerät synchron gehalten."
 }

@@ -356,6 +356,9 @@ class _MStreamAppState extends State<MStreamApp> with WidgetsBindingObserver {
         _connectivityDebounce?.cancel();
         _connectivityDebounce = null;
         ServerManager().noteConnectivityLost();
+        // A Wi-Fi-only library-copy run stops rather than sit on transfers
+        // nothing will carry.
+        unawaited(MirrorManager().onConnectivityChanged());
         return;
       }
       ServerManager().noteConnectivityRestored();
@@ -367,6 +370,9 @@ class _MStreamAppState extends State<MStreamApp> with WidgetsBindingObserver {
             .handleNetworkChange(reason: 'connectivity:$names'));
         // A server the library copy stood in for is asked again now.
         ServerManager().recheckOffline();
+        // Library copy with Wi-Fi only: what waited for Wi-Fi starts when it
+        // is here, and a run that just lost it stops instead of hanging.
+        unawaited(MirrorManager().onConnectivityChanged());
         // Add from YouTube: rows waiting for a connection poll, an offline
         // lookup runs again.
         YtdlHub().connectivityRestored();

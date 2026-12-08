@@ -66,9 +66,9 @@ Future<MediaItem?> _buildServerFileMediaItemWithDir(
   }
 
   // The app's download tree first, then the server's mirror root (a folder
-  // something else keeps in sync) — see localCopyCandidates.
-  final String? finalString =
-      firstExistingSync(localCopyCandidates(i.server!, dir, i.data!));
+  // something else keeps in sync), then a kept transcode — the first one
+  // this platform can play; see playableLocalCopy.
+  final String? finalString = playableLocalCopy(i.server!, dir, i.data!);
   final bool isLocal = finalString != null;
 
   final String streamUrl = buildServerStreamUrl(i.server!, i.data!);

@@ -23,6 +23,7 @@ import '../objects/download_tracker.dart';
 import '../objects/display_item.dart';
 import '../objects/server.dart';
 import '../util/local_copy.dart';
+import '../util/stream_url.dart' show avPlayerCanPlay;
 import '../media/cast_origin.dart' show irohLoopbackUri;
 
 class DownloadManager {
@@ -125,8 +126,7 @@ class DownloadManager {
           if (dt.localPath != null &&
               dt.serverName != null &&
               dt.dataPath != null) {
-            MediaManager().audioHandler.onTrackDownloaded(
-                dt.serverName!, dt.dataPath!, dt.localPath!);
+            _patchQueue(dt.serverName!, dt.dataPath!, dt.localPath!);
             LibraryIndexManager().recordDownloaded(
                 dt.serverName!, dt.dataPath!, dt.localPath!,
                 auto: dt.auto);
@@ -212,6 +212,18 @@ class DownloadManager {
 
     // Re-emit so the Downloads screen's StreamBuilder rebuilds.
     _downloadStream.add(downloadMap);
+  }
+
+  /// Points queued copies of a track at the file that just landed — unless
+  /// this platform cannot decode it: on iOS a downloaded `.ogg` or `.opus`
+  /// would replace a stream the server transcodes for AVPlayer with a file
+  /// AVPlayer fails on. The download is still on the device and still
+  /// counts as one; it is just not what plays.
+  void _patchQueue(String serverName, String dataPath, String localPath) {
+    if (Platform.isIOS && !avPlayerCanPlay(localPath)) return;
+    MediaManager()
+        .audioHandler
+        .onTrackDownloaded(serverName, dataPath, localPath);
   }
 
   // The log names a transfer by its file — the URL carries the token.
@@ -753,9 +765,7 @@ class DownloadManager {
     final existing = firstExistingSync(
         localCopyCandidates(server, dir, filepath, transcoded: false));
     if (existing != null) {
-      MediaManager()
-          .audioHandler
-          .onTrackDownloaded(serverName, filepath, existing);
+      _patchQueue(serverName, filepath, existing);
       return;
     }
     if (_inFlight.contains(downloadDirectory)) {

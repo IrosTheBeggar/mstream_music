@@ -425,10 +425,10 @@ class ApiManager {
         final artUrl = m?.albumArt != null
             ? buildAlbumArtUrl(useThisServer, m!.albumArt!, compress: 'l')
             : null;
-        // The download tree (the same on-disk formula the sweep writes with)
-        // or the server's mirror root — see localCopyCandidates.
-        final localPath =
-            firstExistingSync(localCopyCandidates(useThisServer, dir, p));
+        // The download tree (the same on-disk formula the sweep writes with),
+        // the server's mirror root or a kept transcode — the first one this
+        // platform can play; see playableLocalCopy.
+        final localPath = playableLocalCopy(useThisServer, dir, p);
         final isLocal = localPath != null;
         items.add(MediaItem(
           // Same transcode-aware stream URL as the rest of the app (honors

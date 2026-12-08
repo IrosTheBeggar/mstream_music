@@ -2346,7 +2346,7 @@ abstract class AppLocalizations {
   /// No description provided for @libraryCopyStatus.
   ///
   /// In en, this message translates to:
-  /// **'Last synced {when} · {files} files · {size}'**
+  /// **'Last synced {when} · {files, plural, =1{1 file} other{{files} files}} · {size}'**
   String libraryCopyStatus(String when, int files, String size);
 
   /// No description provided for @libraryCopySyncing.
@@ -2370,7 +2370,7 @@ abstract class AppLocalizations {
   /// No description provided for @libraryCopyFailed.
   ///
   /// In en, this message translates to:
-  /// **'{n} files failed'**
+  /// **'{n, plural, =1{1 file failed} other{{n} files failed}}'**
   String libraryCopyFailed(int n);
 
   /// No description provided for @libraryCopyFailedTitle.
@@ -11074,7 +11074,7 @@ abstract class AppLocalizations {
   /// No description provided for @offlineHeaderStatus.
   ///
   /// In en, this message translates to:
-  /// **'{files} files · {size}'**
+  /// **'{files, plural, =1{1 file} other{{files} files}} · {size}'**
   String offlineHeaderStatus(int files, String size);
 
   /// No description provided for @keepFolderHelp.

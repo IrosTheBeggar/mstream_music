@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import '../objects/auto_download_entry.dart';
+import 'file_explorer.dart';
 import 'library_index.dart';
 import 'log_manager.dart';
+import 'server_list.dart';
 
 /// The keep-queue-offline cache's eviction order, read off the library
 /// index: every auto-download lands there as an `auto` row (A2), and the cap
@@ -41,9 +43,16 @@ class AutoDownloadLedger {
     }
   }
 
-  /// Folds [json] — the old ledger, oldest first — into the index and
-  /// deletes it. A missing file is nothing to do. Public for tests.
-  Future<void> migrateFrom(File json) async {
+  /// Folds [json] — the old ledger, oldest first — into the index. A
+  /// missing file is nothing to do. An entry whose file is not on disk is
+  /// dropped when its storage is there (the file is gone: nothing to evict)
+  /// and KEPT, in a ledger rewritten with just those, when its storage is
+  /// not ([locationAvailable] — an SD card that is out): dropped then, the
+  /// file would come back with the card as a download nothing may ever
+  /// evict. The ledger file is deleted once nothing is left in it. Public
+  /// for tests.
+  Future<void> migrateFrom(File json,
+      {Future<bool> Function(String server)? locationAvailable}) async {
     if (!await json.exists()) return;
     final raw = jsonDecode(await json.readAsString());
     final entries = <AutoDownloadEntry>[];
@@ -56,12 +65,42 @@ class AutoDownloadLedger {
         }
       }
     }
-    LibraryIndexManager().adoptAutoLedger([
+    final missing = LibraryIndexManager().adoptAutoLedger([
       for (final e in entries)
         (server: e.server, path: e.path, localPath: e.localPath),
     ]);
-    await json.delete();
-    appLog('[auto-dl] folded ${entries.length} ledger entries into the index');
+    final available = locationAvailable ?? _locationAvailable;
+    final later = <AutoDownloadEntry>[];
+    final reachable = <String, bool>{};
+    for (final i in missing) {
+      final e = entries[i];
+      if (!(reachable[e.server] ??= await available(e.server))) later.add(e);
+    }
+    if (later.isEmpty) {
+      await json.delete();
+    } else {
+      await json.writeAsString(jsonEncode(later));
+    }
+    appLog('[auto-dl] folded ${entries.length - missing.length} ledger '
+        'entries into the index'
+        '${later.isEmpty ? '' : '; ${later.length} wait for their storage'}');
+  }
+
+  /// Whether [server]'s download location can be looked at right now. A
+  /// server that is no longer configured has none to wait for — but this
+  /// runs early at launch, and while no server is known at all the list has
+  /// simply not been read yet: wait for a later launch rather than guess.
+  static Future<bool> _locationAvailable(String server) async {
+    if (ServerManager().serverList.isEmpty) return false;
+    final s = ServerManager().byLocalname(server);
+    if (s == null) return true;
+    try {
+      return await FileExplorer()
+              .getDownloadDir(s.storageMode, s.storageBasePath) !=
+          null;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// The auto-downloaded tracks, oldest first.

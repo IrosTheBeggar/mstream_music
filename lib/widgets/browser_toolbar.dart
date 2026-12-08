@@ -230,7 +230,7 @@ class _BrowserToolbarState extends State<BrowserToolbar> {
   /// toggle publishes to.
   Widget _keepButton(AppLocalizations l, DisplayItem album) {
     final srv = album.server!;
-    final name = album.data ?? album.name;
+    final name = album.data!;
     return StreamBuilder<Map<String, MirrorStatus>>(
       stream: MirrorManager().statusStream,
       initialData: MirrorManager().current,
@@ -624,7 +624,11 @@ class _BrowserToolbarState extends State<BrowserToolbar> {
         if (_downloadable(albumSongs).isNotEmpty)
           _icon(Icons.download_sharp, l.download,
               () => _downloadAll(context, albumSongs)),
-        if (s.album!.server != null && MirrorManager().canKeep(s.album!.server!))
+        // The singles bucket (no album name: `data` is null) is not an
+        // album: a rule keyed on its label would match no track.
+        if (s.album!.server != null &&
+            s.album!.data != null &&
+            MirrorManager().canKeep(s.album!.server!))
           _keepButton(l, s.album!),
       ]);
     }

@@ -1337,7 +1337,13 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String libraryCopyStatus(String when, int files, String size) {
-    return 'Zuletzt synchronisiert $when · $files Dateien · $size';
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files Dateien',
+      one: '$files Datei',
+    );
+    return 'Zuletzt synchronisiert $when · $_temp0 · $size';
   }
 
   @override
@@ -1353,7 +1359,13 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String libraryCopyFailed(int n) {
-    return '$n Dateien fehlgeschlagen';
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n Dateien fehlgeschlagen',
+      one: '$n Datei fehlgeschlagen',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -7224,7 +7236,13 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String offlineHeaderStatus(int files, String size) {
-    return '$files Dateien · $size';
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files Dateien',
+      one: '$files Datei',
+    );
+    return '$_temp0 · $size';
   }
 
   @override

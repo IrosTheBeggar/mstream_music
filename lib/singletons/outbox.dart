@@ -28,8 +28,9 @@ abstract final class OutboxOp {
   };
 }
 
-/// The server refused a queued write for good — a 4xx that is not an auth,
-/// timeout or rate-limit hiccup — so retrying would fail the same way.
+/// The server refused a queued write for good — a 4xx of its own that is
+/// not an auth, timeout or rate-limit hiccup — so retrying would fail the
+/// same way.
 class OutboxRejected implements Exception {
   final int status;
   const OutboxRejected(this.status);
@@ -41,8 +42,10 @@ class OutboxRejected implements Exception {
 /// BACKUP_SYNC_IMPLEMENTATION.md): a rating, a playlist edit. Each is
 /// applied to the index at once, so the offline lists show it, and queued
 /// with its request body; the queue replays in order after the next
-/// successful ping. Last writer wins. A write the server rejects is logged
-/// and dropped; a network failure stops the replay until the next ping.
+/// successful ping. Last writer wins. A write the server itself rejects
+/// ([isServerRejection]) is logged and dropped; anything else — a network
+/// failure, an answer that is not the server's — stops the replay until
+/// the next ping.
 class OutboxManager {
   OutboxManager._();
   static final OutboxManager _instance = OutboxManager._();
@@ -149,10 +152,27 @@ class OutboxManager {
         .timeout(const Duration(seconds: 15));
     final code = res.statusCode;
     if (code >= 200 && code < 300) return;
-    if (code >= 400 && code < 500 && code != 401 && code != 408 && code != 429) {
-      throw OutboxRejected(code);
-    }
+    if (isServerRejection(code, res.body)) throw OutboxRejected(code);
     throw HttpException('$location: HTTP $code');
+  }
+
+  /// Whether a reply is mStream itself saying no for good: a 4xx that is
+  /// not an auth, timeout or rate-limit hiccup AND carries the server's own
+  /// error body — `{"error": "…"}`, the shape of every refusal it sends. A
+  /// 404 or 403 with anything else in it is not the server's answer but of
+  /// something standing in front of it — a reverse proxy with the backend
+  /// down, a firewall, a captive portal — and dropping the write on its word
+  /// would throw the user's edit away; that one is kept and tried again.
+  /// Pure; unit-tested.
+  static bool isServerRejection(int code, String body) {
+    if (code < 400 || code >= 500) return false;
+    if (code == 401 || code == 408 || code == 429) return false;
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map && decoded['error'] != null;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// The app's data path for a server filepath (leading slash).

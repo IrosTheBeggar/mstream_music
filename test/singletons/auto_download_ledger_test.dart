@@ -42,7 +42,7 @@ void main() {
         {'bogus': true},
       ]));
     final l = AutoDownloadLedger();
-    await l.migrateFrom(json);
+    await l.migrateFrom(json, locationAvailable: (_) async => true);
     expect(json.existsSync(), isFalse);
     expect(l.entries.map((e) => e.path), ['/v/a.mp3', '/v/b.mp3'],
         reason: 'oldest first, the missing file dropped');
@@ -62,6 +62,44 @@ void main() {
     // Migrated already: nothing to do.
     await l.migrateFrom(json);
     expect(l.entries, hasLength(2));
+  });
+
+  test('an entry whose storage is not there right now waits in the ledger instead of being dropped', () async {
+    final a = touch('dl/media/home/v/a.mp3');
+    final onCard = p.join(tmp.path, 'card', 'media', 'sd', 'v', 'b.mp3');
+    final json = File(p.join(tmp.path, 'auto_downloads.json'))
+      ..writeAsStringSync(jsonEncode([
+        {'server': 'home', 'path': '/v/a.mp3', 'localPath': a.path},
+        {'server': 'sd', 'path': '/v/b.mp3', 'localPath': onCard},
+        {'server': 'home', 'path': '/v/gone.mp3', 'localPath': p.join(tmp.path, 'dl', 'gone.mp3')},
+      ]));
+    final l = AutoDownloadLedger();
+    // The SD card is out: its entry is neither adopted nor forgotten.
+    await l.migrateFrom(json, locationAvailable: (s) async => s != 'sd');
+    expect(l.entries.map((e) => e.path), ['/v/a.mp3']);
+    expect(jsonDecode(json.readAsStringSync()), [
+      {'server': 'sd', 'path': '/v/b.mp3', 'localPath': onCard},
+    ]);
+
+    // The card is back at the next launch: the file is still evictable.
+    File(onCard)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('x');
+    await l.migrateFrom(json, locationAvailable: (_) async => true);
+    expect(json.existsSync(), isFalse);
+    expect(l.entries.map((e) => e.path), unorderedEquals(['/v/a.mp3', '/v/b.mp3']));
+    expect(LibraryIndexManager().index!.localFile('sd', '/v/b.mp3')!.origin, LocalOrigin.auto);
+  });
+
+  test('without the index the ledger file is left for a launch that has one', () async {
+    final a = touch('dl/media/home/v/a.mp3');
+    final json = File(p.join(tmp.path, 'auto_downloads.json'))
+      ..writeAsStringSync(jsonEncode([
+        {'server': 'home', 'path': '/v/a.mp3', 'localPath': a.path},
+      ]));
+    LibraryIndexManager().close();
+    await expectLater(AutoDownloadLedger().migrateFrom(json), throwsStateError);
+    expect(json.existsSync(), isTrue);
   });
 
   test('evictions come off the index oldest first; a manual download takes a track out; a re-download makes it newest', () async {

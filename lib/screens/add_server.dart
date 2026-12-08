@@ -23,6 +23,7 @@ import '../singletons/log_manager.dart';
 import '../singletons/app_messenger.dart';
 import '../singletons/browser_list.dart';
 import '../singletons/migration_manager.dart';
+import '../singletons/mirror_manager.dart';
 import '../singletons/downloads.dart';
 import '../theme/velvet_theme.dart';
 import '../util/format_bytes.dart';
@@ -695,6 +696,7 @@ class MyCustomFormState extends State<MyCustomForm> {
       ),
     );
 
+    _crossVolumeChoice = choice;
     switch (choice) {
       case 'move':
         await MigrationManager().start(oldDir.path, newDir.path, count, bytes);
@@ -713,6 +715,88 @@ class MyCustomFormState extends State<MyCustomForm> {
       default: // cancel / dismissed
         return false;
     }
+  }
+
+  // What the user chose in the cross-volume dialog during this save, if it
+  // was shown: 'move', 'leave' or 'delete'.
+  String? _crossVolumeChoice;
+
+  // The library copy keeps more than the downloads tree: transcoded copies
+  // (media-transcoded/<tier>/<localname>), its trash and its partial
+  // transfers, all beside media/ under the same storage location. They
+  // follow a storage change like this:
+  //
+  //  - same volume: each tree is renamed into the new location, like the
+  //    downloads — instant, nothing lost;
+  //  - another volume: a rename cannot cross it, and the background mover
+  //    only knows the downloads tree. When the user chose to leave the old
+  //    files where they are, these stay too (switching back finds them
+  //    again). In every other case they are removed from the old volume:
+  //    nothing there is ever looked at again — not by the trash sweep, not
+  //    when the server is removed — so what stayed would hold its space for
+  //    good, and the next sync fetches the kept copies at the new location
+  //    either way. That includes a copy kept only at a transcoded quality,
+  //    whose downloads tree is empty and for which no question was asked.
+  //
+  // Partial transfers are never worth carrying. Best-effort throughout: the
+  // sync that follows the save reads the disk and settles the rows.
+  Future<void> _relocateCopyTrees({
+    required String oldMode,
+    required String? oldBasePath,
+    required String oldLocalname,
+    required String newMode,
+    required String? newBasePath,
+    required String newLocalname,
+  }) async {
+    final oldBase = await FileExplorer().getDownloadDir(oldMode, oldBasePath);
+    final newBase = await FileExplorer().getDownloadDir(newMode, newBasePath);
+    if (oldBase == null || newBase == null) return;
+    if (oldBase.path == newBase.path && oldLocalname == newLocalname) return;
+    final trees = <(Directory, Directory)>[]; // (from, to)
+    try {
+      final tiers = Directory(path.join(oldBase.path, 'media-transcoded'));
+      if (tiers.existsSync()) {
+        for (final t in tiers.listSync().whereType<Directory>()) {
+          trees.add((
+            Directory(path.join(t.path, oldLocalname)),
+            Directory(path.join(newBase.path, 'media-transcoded',
+                path.basename(t.path), newLocalname)),
+          ));
+        }
+      }
+    } catch (_) {}
+    trees.add((
+      Directory(path.join(oldBase.path, '.mstream-trash', oldLocalname)),
+      Directory(path.join(newBase.path, '.mstream-trash', newLocalname)),
+    ));
+    for (final (from, to) in trees) {
+      try {
+        if (!from.existsSync()) continue;
+        if (_crossVolumeChoice == 'delete') {
+          from.deleteSync(recursive: true);
+          continue;
+        }
+        // The new location already holds one: the user is pointing at an
+        // existing folder, not moving into a fresh one. Nothing is moved
+        // over it and nothing is removed — the rule the downloads follow.
+        if (to.existsSync()) continue;
+        to.parent.createSync(recursive: true);
+        try {
+          from.renameSync(to.path);
+          continue;
+        } catch (_) {
+          // Another volume.
+        }
+        if (_crossVolumeChoice != 'leave') from.deleteSync(recursive: true);
+      } catch (e) {
+        appLog('[storage] could not carry ${from.path} along: $e');
+      }
+    }
+    try {
+      final tmp =
+          Directory(path.join(oldBase.path, '.mstream-tmp', oldLocalname));
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    } catch (_) {}
   }
 
   // One tappable option row in the cross-volume dialog.
@@ -804,11 +888,19 @@ class MyCustomFormState extends State<MyCustomForm> {
     if (shouldUpdate) {
       final s = ServerManager().serverList[widget.editThisServer!];
       // If the storage target is changing, cancel in-flight downloads first so
-      // none land at the old location after the switch (they'd be stranded).
-      if (s.storageMode != _storageMode ||
+      // none land at the old location after the switch (they'd be stranded) —
+      // and stop a library-copy run for the same reason: it writes there too,
+      // and its files are about to move under it.
+      final storageChanging = s.storageMode != _storageMode ||
           s.storageBasePath != basePath ||
-          s.localname != folder) {
+          s.localname != folder;
+      final oldMode = s.storageMode;
+      final oldBasePath = s.storageBasePath;
+      final oldLocalname = s.localname;
+      _crossVolumeChoice = null;
+      if (storageChanging) {
         await DownloadManager().cancelAll();
+        await MirrorManager().stop(s);
       }
       // Relocate already-downloaded files before flipping the server's
       // storage pointers. Same-volume = instant atomic move; cross-volume =
@@ -824,6 +916,16 @@ class MyCustomFormState extends State<MyCustomForm> {
       if (!migrationOk) {
         if (mounted) setState(() => submitPending = false);
         return;
+      }
+      if (storageChanging) {
+        await _relocateCopyTrees(
+          oldMode: oldMode,
+          oldBasePath: oldBasePath,
+          oldLocalname: oldLocalname,
+          newMode: _storageMode,
+          newBasePath: basePath,
+          newLocalname: folder,
+        );
       }
       // Any federated server reached through this one links to it BY
       // localname, so re-point them before the rename lands or they resolve
@@ -849,6 +951,11 @@ class MyCustomFormState extends State<MyCustomForm> {
       // computed against the OLD location — re-check them against the new one
       // so stale "downloaded" marks correct themselves.
       BrowserManager().refreshDownloadStatus(s);
+      // The library copy's rows described the old location: a run reads the
+      // disk at the new one, takes what is there, drops what is not, and
+      // fetches what its rules still want. (While a background move runs it
+      // waits; the move's end starts it.)
+      if (storageChanging) MirrorManager().settingsChanged(s);
     } else {
       Server newServer =
           Server(lol.origin, username, password, jwt, folder);

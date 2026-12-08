@@ -139,6 +139,9 @@ class _LibraryCopyScreenState extends State<LibraryCopyScreen> {
                   onChanged: (v) {
                     setState(() => server.mirrorWifiOnly = v);
                     _persist();
+                    // Off: what was waiting for Wi-Fi goes now. On: a run
+                    // on mobile data stops fetching.
+                    MirrorManager().settingsChanged(server);
                   },
                 )
               else
@@ -321,6 +324,19 @@ class _LibraryCopyScreenState extends State<LibraryCopyScreen> {
         children.add(Text(l.libraryCopyLastRunError(last.error!),
             style: TextStyle(color: VelvetColors.warning, fontSize: 12)));
       }
+    }
+    // Wi-Fi only, and no Wi-Fi: the index is current, the files are not
+    // here yet — say why, or a kept album that will not play offline looks
+    // like a fault.
+    if (!running && (st?.waiting ?? 0) > 0) {
+      children.add(const SizedBox(height: 4));
+      children.add(Row(children: [
+        Icon(Icons.wifi_off, size: 14, color: VelvetColors.warning),
+        const SizedBox(width: 6),
+        Expanded(
+            child: Text(l.downloadWaitingWifi,
+                style: TextStyle(color: VelvetColors.warning, fontSize: 12))),
+      ]));
     }
     if ((st?.failed ?? 0) > 0) {
       children.add(Align(

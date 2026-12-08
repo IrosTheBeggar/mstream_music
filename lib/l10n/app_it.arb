@@ -361,7 +361,7 @@
   "libraryCopySyncing": "Sincronizzazione… {done} di {total}",
   "libraryCopyPreparing": "Controllo del server…",
   "libraryCopySyncNow": "Sincronizza ora",
-  "libraryCopyFailed": "{n} file non riusciti",
+  "libraryCopyFailed": "{n, plural, one{{n} file non riuscito} other{{n} file non riusciti}}",
   "libraryCopyFailedTitle": "File non riusciti",
   "libraryCopyLastRunError": "Ultima sincronizzazione non riuscita: {error}",
   "libraryCopyRetention": "Conserva i file eliminati per",

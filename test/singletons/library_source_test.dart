@@ -88,6 +88,20 @@ void main() {
     expect(await src.albumSongs(server, null), isEmpty);
   });
 
+  test('an offline row keeps the lyrics flag, so a track queued from it keeps its lyrics button', () async {
+    ix.upsertTracks('home', [
+      RemoteTrack.fromManifestEntry({
+        'filepath': 'music/Alice/First/01.flac', 'id': 1,
+        'metadata': {'title': 'Opening', 'album': 'First', 'has-lyrics': true},
+      }),
+    ], 'r2');
+    final songs = await src.albumSongs(server, 'First');
+    expect(songs.first.metadata!.hasLyrics, isTrue);
+    expect(songs.last.metadata!.hasLyrics, isFalse);
+    expect(songs.first.partialMetadata, isFalse,
+        reason: 'the row is complete: nothing to fetch when it is queued offline');
+  });
+
   test('the file explorer walks the paths: root, folders, files, the m3u icon', () async {
     final root = await src.fileList(server, '~');
     expect(root.path, '/');

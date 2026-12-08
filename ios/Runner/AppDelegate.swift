@@ -50,17 +50,28 @@ import now_playing_widget
 
   // Keep downloaded music out of iCloud backups: it's re-fetchable from the
   // user's server and can run to many GB (App Review checks for exactly this).
-  // The flag is set on the downloads directory — the backup daemon skips the
-  // whole subtree — and re-applied every launch because the app container
-  // (and therefore the URL the flag was set on) moves across app updates.
-  // Scoped to Documents/media, NOT all of Documents, so app databases stay
-  // backed up.
+  // The flag is set on each directory — the backup daemon skips the whole
+  // subtree — and re-applied every launch because the app container (and
+  // therefore the URL the flag was set on) moves across app updates.
+  // Scoped to the folders that hold re-fetchable files, NOT all of Documents,
+  // so the app's databases (servers, the library index) stay backed up:
+  //   media             downloads and the library copy's original files
+  //   media-transcoded  the library copy's transcoded tiers
+  //   .mstream-trash    files the library copy removed, kept for a while
+  //   .mstream-tmp      its partial transfers
+  //   art               album art it cached
+  // The library copy writes the last four beside `media`, so they need the
+  // flag as much as it does — a copy kept at a transcoded quality, or one
+  // just switched off (its originals move to the trash for the retention
+  // period), would otherwise go into every backup.
   private func excludeDownloadsFromBackup() {
     let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    var media = docs.appendingPathComponent("media", isDirectory: true)
-    try? FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
-    var values = URLResourceValues()
-    values.isExcludedFromBackup = true
-    try? media.setResourceValues(values)
+    for name in ["media", "media-transcoded", ".mstream-trash", ".mstream-tmp", "art"] {
+      var dir = docs.appendingPathComponent(name, isDirectory: true)
+      try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try? dir.setResourceValues(values)
+    }
   }
 }
