@@ -18,34 +18,34 @@ import '../singletons/app_messenger.dart';
 import '../objects/server.dart';
 import '../singletons/api.dart';
 import '../singletons/media.dart';
-import '../singletons/server_list.dart';
 import '../theme/velvet_theme.dart';
+import '../util/queue_server.dart';
 
 /// Entry point. Inspects the queue and either opens the share dialog
 /// or surfaces a blocker dialog explaining why share is unavailable.
 Future<void> showSharePlaylistDialog(BuildContext context) async {
   final l = AppLocalizations.of(context);
-  final analysis = _analyzeQueue();
+  final check = checkQueueServer(MediaManager().audioHandler.queue.value);
 
-  switch (analysis) {
-    case _Empty():
+  switch (check) {
+    case QueueIsEmpty():
       await _alert(context, l.shareEmptyTitle, l.shareEmptyBody);
       return;
-    case _LocalOnly():
+    case QueueHasDeviceSongs():
       await _alert(context, l.shareBlockedTitle, l.shareLocalOnlyBody);
       return;
-    case _MultiServer(:final serverNames):
+    case QueueSpansServers(:final serverNames):
       await _alert(
           context,
           l.shareBlockedTitle,
           l.shareMultiServerBody(
               serverNames.length, serverNames.join(", ")));
       return;
-    case _ServerGone(:final serverName):
+    case QueueServerGone(:final serverName):
       await _alert(
           context, l.shareBlockedTitle, l.shareServerGoneBody(serverName));
       return;
-    case _Shareable(:final server, :final filepaths):
+    case QueueOnOneServer(:final server, :final filepaths):
       // A federated peer's tracks live on someone else's server: the parent's
       // share route cannot address them, and every share/playlist route is
       // off the federation allowlist besides.
@@ -67,58 +67,6 @@ Future<void> showSharePlaylistDialog(BuildContext context) async {
       );
       return;
   }
-}
-
-// ── Queue analysis ──────────────────────────────────────────────────
-
-sealed class _QueueAnalysis {}
-
-class _Empty extends _QueueAnalysis {}
-
-class _LocalOnly extends _QueueAnalysis {}
-
-class _MultiServer extends _QueueAnalysis {
-  final List<String> serverNames;
-  _MultiServer(this.serverNames);
-}
-
-class _ServerGone extends _QueueAnalysis {
-  final String serverName;
-  _ServerGone(this.serverName);
-}
-
-class _Shareable extends _QueueAnalysis {
-  final Server server;
-  final List<String> filepaths;
-  _Shareable(this.server, this.filepaths);
-}
-
-_QueueAnalysis _analyzeQueue() {
-  final queue = MediaManager().audioHandler.queue.value;
-  if (queue.isEmpty) return _Empty();
-
-  final serverNames = <String>{};
-  final filepaths = <String>[];
-  for (final item in queue) {
-    final serverName = item.extras?['server'] as String?;
-    final filepath = item.extras?['path'] as String?;
-    // localFile items (added from the on-device FileExplorer) carry
-    // no server reference and aren't reachable to anyone but this
-    // device — block the whole share if any are present.
-    if (serverName == null || filepath == null) return _LocalOnly();
-    serverNames.add(serverName);
-    filepaths.add(filepath);
-  }
-
-  if (serverNames.length > 1) {
-    return _MultiServer(serverNames.toList()..sort());
-  }
-
-  final wanted = serverNames.first;
-  for (final s in ServerManager().serverList) {
-    if (s.localname == wanted) return _Shareable(s, filepaths);
-  }
-  return _ServerGone(wanted);
 }
 
 Future<void> _alert(BuildContext context, String title, String body) {

@@ -1722,5 +1722,17 @@
   "peerRecsAddPeer": "Dodaj {name}",
   "peerRecsPreviewTrack": "Odsłuchaj fragment: {title}",
   "peerRecsPauseTrack": "Wstrzymaj fragment: {title}",
-  "peerRecsNextPreview": "Następny fragment"
+  "peerRecsNextPreview": "Następny fragment",
+  "queueSavePlaylist": "Zapisz playlistę",
+  "queueSaveEmptyBody": "Dodaj utwory do kolejki przed jej zapisaniem.",
+  "queueSaveBlockedTitle": "Nie można zapisać tej kolejki",
+  "queueSaveLocalOnlyBody": "Kolejka zawiera utwory, które znajdują się tylko na tym urządzeniu (na żadnym serwerze). Playlista jest zapisywana na serwerze, więc każdy utwór w kolejce musi pochodzić z jednego serwera.",
+  "queueSaveMultiServerBody": "Kolejka miesza utwory z {count} serwerów ({names}). Playlista jest zapisywana na jednym serwerze, więc każdy utwór musi pochodzić z jednego serwera.",
+  "queueSaveServerGoneBody": "Serwera „{name}” nie ma już na twojej liście serwerów. Dodaj go ponownie, aby zapisać jego kolejkę.",
+  "queueSaveFederatedBody": "Utworów z połączonego serwera nie można dodać do playlisty — playlisty zostają na twoim serwerze.",
+  "queueSaveReplaceTitle": "Zastąpić „{name}”?",
+  "queueSaveReplaceBody": "{count, plural, one{Utwory z playlisty zostaną zastąpione {count} utworem z kolejki.} few{Utwory z playlisty zostaną zastąpione {count} utworami z kolejki.} many{Utwory z playlisty zostaną zastąpione {count} utworami z kolejki.} other{Utwory z playlisty zostaną zastąpione {count} utworu z kolejki.}}",
+  "queueSaveReplace": "Zastąp",
+  "queueSavedAs": "Zapisano kolejkę jako {name}",
+  "queueSaveFailed": "Nie udało się zapisać playlisty."
 }

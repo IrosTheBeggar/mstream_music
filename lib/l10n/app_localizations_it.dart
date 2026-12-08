@@ -6995,4 +6995,60 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get peerRecsNextPreview => 'Anteprima successiva';
+
+  @override
+  String get queueSavePlaylist => 'Salva playlist';
+
+  @override
+  String get queueSaveEmptyBody =>
+      'Aggiungi brani alla coda prima di salvarla.';
+
+  @override
+  String get queueSaveBlockedTitle => 'Impossibile salvare questa coda';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'La coda contiene brani presenti solo su questo dispositivo (non su alcun server). Una playlist viene salvata su un server, quindi ogni brano della coda deve provenire da un singolo server.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'La coda mescola brani di $count server ($names). Una playlist viene salvata su un server, quindi ogni brano deve provenire da un singolo server.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'Il server \"$name\" non è più nel tuo elenco di server. Aggiungilo di nuovo per salvarne la coda.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'I brani di un server collegato non possono finire in una playlist — le playlist restano sul tuo server.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return 'Sostituire \"$name\"?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'I brani della playlist verranno sostituiti dai $count brani in coda.',
+      one: 'I brani della playlist verranno sostituiti dal brano in coda.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Sostituisci';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'Coda salvata come $name';
+  }
+
+  @override
+  String get queueSaveFailed => 'Impossibile salvare la playlist.';
 }

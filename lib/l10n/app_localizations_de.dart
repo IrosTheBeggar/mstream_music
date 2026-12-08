@@ -7016,4 +7016,62 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get peerRecsNextPreview => 'Nächste Hörprobe';
+
+  @override
+  String get queueSavePlaylist => 'Playlist speichern';
+
+  @override
+  String get queueSaveEmptyBody =>
+      'Füge Songs zur Warteschlange hinzu, bevor du sie speicherst.';
+
+  @override
+  String get queueSaveBlockedTitle =>
+      'Diese Warteschlange kann nicht gespeichert werden';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'Die Warteschlange enthält Songs, die nur auf diesem Gerät sind (auf keinem Server). Eine Playlist wird auf einem Server gespeichert, deshalb muss jeder Song in der Warteschlange von einem einzigen Server stammen.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'Die Warteschlange mischt Songs von $count Servern ($names). Eine Playlist wird auf einem Server gespeichert, deshalb muss jeder Song von einem einzigen Server stammen.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'Der Server „$name“ ist nicht mehr in deiner Serverliste. Füge ihn erneut hinzu, um seine Warteschlange zu speichern.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'Songs von einem verbundenen Server können nicht in eine Playlist aufgenommen werden – Playlists bleiben auf deinem eigenen Server.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return '„$name“ ersetzen?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Die Songs der Playlist werden durch die $count Songs in der Warteschlange ersetzt.',
+      one:
+          'Die Songs der Playlist werden durch den einen Song in der Warteschlange ersetzt.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Ersetzen';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'Warteschlange als $name gespeichert';
+  }
+
+  @override
+  String get queueSaveFailed => 'Playlist konnte nicht gespeichert werden.';
 }

@@ -6690,4 +6690,57 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get peerRecsNextPreview => '次の試聴';
+
+  @override
+  String get queueSavePlaylist => 'プレイリストを保存';
+
+  @override
+  String get queueSaveEmptyBody => '保存する前にキューに曲を追加してください。';
+
+  @override
+  String get queueSaveBlockedTitle => 'このキューは保存できません';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'キューにこの端末にのみある曲（どのサーバーにもない曲）が含まれています。プレイリストはサーバー上に保存されるため、キュー内のすべての曲が単一のサーバーのものである必要があります。';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'キューには $count 台のサーバー（$names）の曲が混在しています。プレイリストは 1 台のサーバー上に保存されるため、すべての曲が単一のサーバーのものである必要があります。';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'サーバー「$name」はサーバー一覧にありません。そのキューを保存するには再度追加してください。';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      '接続中のサーバーの曲はプレイリストに入れられません — プレイリストは自分のサーバーに残ります。';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return '「$name」を置き換えますか？';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'このプレイリストの曲が、キュー内の $count 曲に置き換わります。',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => '置き換える';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'キューを $name として保存しました';
+  }
+
+  @override
+  String get queueSaveFailed => 'プレイリストを保存できませんでした。';
 }

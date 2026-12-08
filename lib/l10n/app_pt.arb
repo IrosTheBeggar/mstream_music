@@ -1722,5 +1722,17 @@
   "peerRecsAddPeer": "Adicionar {name}",
   "peerRecsPreviewTrack": "Ouvir prévia de {title}",
   "peerRecsPauseTrack": "Pausar prévia de {title}",
-  "peerRecsNextPreview": "Próxima prévia"
+  "peerRecsNextPreview": "Próxima prévia",
+  "queueSavePlaylist": "Salvar playlist",
+  "queueSaveEmptyBody": "Adicione músicas à fila antes de salvá-la.",
+  "queueSaveBlockedTitle": "Não é possível salvar esta fila",
+  "queueSaveLocalOnlyBody": "A fila contém músicas que estão apenas neste dispositivo (não em nenhum servidor). Uma playlist é salva em um servidor, então todas as músicas da fila precisam vir de um único servidor.",
+  "queueSaveMultiServerBody": "A fila mistura músicas de {count} servidores ({names}). Uma playlist é salva em um servidor, então todas as músicas precisam vir de um único servidor.",
+  "queueSaveServerGoneBody": "O servidor \"{name}\" não está mais na sua lista de servidores. Adicione-o novamente para salvar a fila dele.",
+  "queueSaveFederatedBody": "Músicas de um servidor conectado não podem entrar em uma playlist — as playlists ficam no seu próprio servidor.",
+  "queueSaveReplaceTitle": "Substituir \"{name}\"?",
+  "queueSaveReplaceBody": "{count, plural, one{As músicas da playlist serão substituídas pela fila ({count} música).} other{As músicas da playlist serão substituídas pela fila ({count} músicas).}}",
+  "queueSaveReplace": "Substituir",
+  "queueSavedAs": "Fila salva como {name}",
+  "queueSaveFailed": "Não foi possível salvar a playlist."
 }
