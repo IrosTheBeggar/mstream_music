@@ -8,11 +8,17 @@ source "$(dirname "$0")/../lib.sh"; pick_device
 BTROW=${SMOKE_BT_ROW_XY:-"343 998"}
 reconnect_headset() {
   bluetooth enable; sleep 8
+  # Runs as the EXIT trap. The phone was unlocked when the script began; if it
+  # has locked since, say so rather than tap at the lock screen.
+  if keyguard_showing; then log "phone locked — reconnect the headset by hand"; return; fi
   adbx shell am start -a android.settings.BLUETOOTH_SETTINGS >/dev/null 2>&1; sleep 4; tap $BTROW; sleep 10; key KEYCODE_BACK
   bt_connected && log "headset reconnected ($(a2dp_route))" || log "headset NOT reconnected — reconnect it by hand"
 }
+bt_connected || { skip "no Bluetooth headset connected"; summary; exit; }
+# The reconnect at the end is a tap in Settings, so the phone has to be
+# unlocked: checked here, before Bluetooth is switched off.
+need_unlocked
 trap 'reconnect_headset' EXIT
-bt_connected || { skip "no Bluetooth headset connected"; trap - EXIT; summary; exit; }
 app_stop; logcat_clear; wake; app_start; sleep 15
 ensure_playing 20 || { save_applog bt-launch; log "session: $(session_state) route: $(a2dp_route)"; fail "did not start playing (see $OUT/bt-launch.log)"; summary; exit 1; }
 sleep 5; log "route: $(a2dp_route)"

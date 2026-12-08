@@ -5,12 +5,17 @@
 # rebuild) and within a bounded time of service returning.
 #   SMOKE_RETRY_XY   the banner's Retry button (default "948 516", Galaxy S25)
 #   SMOKE_OUTAGE_S   outage length (default 75)
-source "$(dirname "$0")/../lib.sh"; pick_device; cfg_backup
+# The phone must be unlocked: the Retry tap comes minutes in, after the radios
+# and the config have been changed — so that is checked first.
+source "$(dirname "$0")/../lib.sh"; pick_device; need_unlocked; cfg_backup
 IROH=$(localname_of iroh); [ -n "$IROH" ] || { skip "needs a Quick Connect server"; summary; exit; }
 RETRY=${SMOKE_RETRY_XY:-"948 516"}; OUTAGE=${SMOKE_OUTAGE_S:-75}
 trap 'airplane disable; wifi enable; cfg_restore' EXIT
 log "order: $(cfg_order iroh)"; cfg_dj "$IROH"
-app_stop; logcat_clear; wake; app_start
+# wait_online: after another script's airplane mode the network may still be
+# arriving — the app is not started into that (see lib.sh for what this does
+# and does not explain).
+app_stop; logcat_clear; wake; wait_online 30; app_start
 wait_for_log '\[iroh\] tunnel up' 20 || { fail "no tunnel at launch"; summary; exit 1; }
 PORT=$(applog | grep -oE 'tunnel up port=[0-9]+' | head -1 | grep -oE '[0-9]+$'); log "port $PORT"
 # A PLAY key in the first seconds after a cold start is dropped (the session is not
