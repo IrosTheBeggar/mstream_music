@@ -17,7 +17,12 @@ switching, CarPlay, background playback. Two kinds:
   `flutter build apk --debug --flavor full --target-platform android-arm64`, then revert
   build.gradle), the personal server paired **both** ways (standard + Quick Connect),
   and for the Bluetooth test a paired headset. Wireless debugging dies with the radios —
-  use USB.
+  use USB. A debuggable build is what lets the scripts read and restore the app's config
+  (`run-as`); on a release build they stop before changing anything.
+- The phone **unlocked**. A script that taps checks for a lock screen first and stops
+  ("the phone is locked") rather than tap at it: behind a secure lock the taps land on
+  the PIN pad and every screenshot is black with a lone back arrow, which reads like an
+  app failure and is not one.
 - iOS: a booted simulator with `flutter build ios --simulator --debug`; the CarPlay
   round needs the Simulator GUI (I/O › External Displays › CarPlay) and one click.
   On a physical iOS 16 device (2026-09-18, iPhone X): a `flutter run` app halts for
@@ -28,7 +33,14 @@ switching, CarPlay, background playback. Two kinds:
   round on the phone, install a release build (`flutter build ios --release`, then
   the bundled ios-deploy with `--bundle`) and read Diagnostics › Share afterwards.
 - Screen coordinates default to a Galaxy S25 (1080×2340); override with the
-  `SMOKE_*_XY` variables named at the top of each script for other phones.
+  `SMOKE_*_XY` variables named at the top of each script for other phones. A control
+  whose place depends on the data is found by its label instead (`ui_xy` / `ui_row_xy`
+  in `lib.sh`): the server picker's rows move when a server gains or loses a peer, which
+  the app's launch-time reconcile can do after a script has read the saved list. The
+  labels come from an accessibility dump (`uiautomator`), which a plain build answered
+  on the Galaxy S25 and on the emulator (2026-12-07); a `--dart-define=SMOKE_SEMANTICS=true`
+  build publishes them whatever the OS asks for. A row that cannot be read is tapped
+  where the saved list puts it, and the script says so.
 
 ## Running
 
@@ -41,7 +53,25 @@ smoke/ios/carplay-round.sh                # simulator CarPlay, prompts for the c
 
 Every script prints `PASS`/`FAIL`/`SKIP` lines and a summary, exits non-zero on
 a FAIL, and restores any device config it changed (server order, Auto DJ
-target) on exit, including on Ctrl-C. Nothing prints pairing codes or tokens.
+target) on exit, including on Ctrl-C. A config file that did not exist before
+the run (a fresh install has no `auto_dj.json` or `queue.json`) is removed
+again rather than left behind. Nothing prints pairing codes or tokens.
+
+`run-android.sh` keeps the screen on for the whole suite and lets go once at
+the end. A script run on its own lets go as it ends, and the phone may lock
+within seconds; to chain scripts by hand, set `SMOKE_KEEP_SCREEN_ON=1` and
+finish with `adb shell svc power stayon false`. Letting go puts the phone's
+stay-awake setting back to what it was before the run, so Developer options ›
+Stay awake stays on if you keep it on. The soak runs last in the suite: it
+turns the screen off, and a phone with a secure lock stays locked after it.
+
+`dead-zone.sh` and `switch-during-outage.sh` wait up to 30 s for the network to
+be back (Wi-Fi itself, when Wi-Fi is switched on) before they launch the app, so
+that one can follow a script that ended by leaving airplane mode. That takes
+away one reason for a slow first dial. It is not shown to be the reason
+`dead-zone.sh` failed "no tunnel at launch" 20 s after another script on
+2026-12-07 — the app had Wi-Fi at that launch — so a repeat of that failure is
+worth a look at the dial itself (`wait_online` in `lib.sh` has the detail).
 
 | Script | What it proves | Time |
 |---|---|---|
