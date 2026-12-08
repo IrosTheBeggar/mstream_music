@@ -6606,4 +6606,56 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get peerRecsNextPreview => '下一个试听';
+
+  @override
+  String get queueSavePlaylist => '保存播放列表';
+
+  @override
+  String get queueSaveEmptyBody => '保存前请先向队列添加歌曲。';
+
+  @override
+  String get queueSaveBlockedTitle => '无法保存此队列';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      '队列中包含仅存在于此设备上的歌曲（不在任何服务器上）。播放列表保存在服务器上，因此队列中的每首歌曲都必须来自同一服务器。';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return '队列中混合了来自 $count 个服务器（$names）的歌曲。播放列表保存在一个服务器上，因此所有歌曲都必须来自同一服务器。';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return '服务器“$name”已不在你的服务器列表中。请重新添加它以保存其队列。';
+  }
+
+  @override
+  String get queueSaveFederatedBody => '已连接服务器上的歌曲无法加入播放列表 — 播放列表保留在你自己的服务器上。';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return '替换“$name”？';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '该播放列表的歌曲将被替换为队列中的 $count 首歌曲。',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => '替换';
+
+  @override
+  String queueSavedAs(String name) {
+    return '已将队列保存为“$name”';
+  }
+
+  @override
+  String get queueSaveFailed => '无法保存播放列表。';
 }

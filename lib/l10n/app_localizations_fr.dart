@@ -7024,4 +7024,60 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get peerRecsNextPreview => 'Extrait suivant';
+
+  @override
+  String get queueSavePlaylist => 'Enregistrer la liste de lecture';
+
+  @override
+  String get queueSaveEmptyBody =>
+      'Ajoutez des morceaux à la file avant de l\'enregistrer.';
+
+  @override
+  String get queueSaveBlockedTitle => 'Impossible d\'enregistrer cette file';
+
+  @override
+  String get queueSaveLocalOnlyBody =>
+      'La file contient des morceaux qui sont uniquement sur cet appareil (sur aucun serveur). Une liste de lecture est enregistrée sur un serveur, donc tous les morceaux de la file doivent provenir d\'un seul serveur.';
+
+  @override
+  String queueSaveMultiServerBody(int count, String names) {
+    return 'La file mélange des morceaux de $count serveurs ($names). Une liste de lecture est enregistrée sur un serveur, donc tous les morceaux doivent provenir d\'un seul serveur.';
+  }
+
+  @override
+  String queueSaveServerGoneBody(String name) {
+    return 'Le serveur « $name » ne figure plus dans votre liste de serveurs. Rajoutez-le pour enregistrer sa file.';
+  }
+
+  @override
+  String get queueSaveFederatedBody =>
+      'Les morceaux d\'un serveur connecté ne peuvent pas aller dans une liste de lecture — les listes de lecture restent sur votre propre serveur.';
+
+  @override
+  String queueSaveReplaceTitle(String name) {
+    return 'Remplacer « $name » ?';
+  }
+
+  @override
+  String queueSaveReplaceBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Son contenu sera remplacé par la file ($count morceaux).',
+      one: 'Son contenu sera remplacé par la file ($count morceau).',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get queueSaveReplace => 'Remplacer';
+
+  @override
+  String queueSavedAs(String name) {
+    return 'File enregistrée sous $name';
+  }
+
+  @override
+  String get queueSaveFailed =>
+      'Impossible d\'enregistrer la liste de lecture.';
 }
