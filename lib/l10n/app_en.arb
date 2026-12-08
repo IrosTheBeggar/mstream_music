@@ -1137,6 +1137,7 @@
   "libraryCopySyncing": "Syncing… {done} of {total}",
   "@libraryCopySyncing": {"placeholders": {"done": {"type": "int"}, "total": {"type": "int"}}},
   "libraryCopyPreparing": "Checking the server…",
+  "libraryCopyWaitingServer": "Waiting for the server to convert some files",
   "libraryCopySyncNow": "Sync now",
   "libraryCopyFailed": "{n, plural, =1{1 file failed} other{{n} files failed}}",
   "@libraryCopyFailed": {"placeholders": {"n": {"type": "int"}}},

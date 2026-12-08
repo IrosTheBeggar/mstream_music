@@ -97,6 +97,58 @@ makes (a rule, a download recorded), the offline browser's list queries
 (tens of milliseconds at this size), and `removeServer` (one transaction,
 about 0.4 s here at 50,000 tracks).
 
+## What a rule's wish comes to, file by file
+
+Five things here are ports from the SD card transfer in the terminal player
+(mstream-terminal-player, `src/device/card/`), which copies the same
+libraries from the same manifest onto a card for a hardware player:
+
+- **Only what the device cannot play is converted** (`resolveQuality`,
+  from its `decide`). A rule for the original files keeps the original where
+  the device's player decodes it and a stand-in transcode where it does not
+  (`DeviceProfile`: the app passes what AVPlayer cannot decode on an
+  iPhone — Ogg, Opus, WMA, APE… — and an MP3 tier to stand in). Only the
+  stand-in is kept: a copy that cannot play has no use there. A rule for a
+  tier converts — but not a file already in the tier's codec at no more
+  than its bitrate, which would only come out larger and worse. Either way
+  the answer is a quality, so a mixed rule is just two plans, and a copy
+  is only let go once the one that replaces it has landed.
+- **A transcode is held to its source's length** (`audio_length.dart`,
+  from its `length.rs`). The server streams a transcode with no length and
+  ends the response cleanly even when its encoder died, so the file's own
+  length is read from its bytes — MP3 and ADTS frames counted, an Ogg Opus
+  stream's last page (whole, of the same stream, at the end of the file,
+  marked as the end) — and one more than a second short of the manifest's
+  is not kept. Nothing is decoded. A stream LONGER than the manifest says
+  is kept: a cut cannot lengthen it.
+- **A file that keeps failing is given up on** (`PlanOptions.giveUpAfter`,
+  from its `GIVE_UP_RUNS`). Three failed runs in a row for the same file
+  of the server (its modified time and size) and it is passed over until
+  that changes, or a run asks for everything again (`retryGivenUp`: the
+  app's "Sync now", the tool's `--retry-failed`). Such a run lets those
+  copies start over in the index as it plans (`LibraryIndex.forgive`), so
+  the try is theirs even when it does not get to their transfers. A row
+  that is given up on stays, with why.
+  A run in which two or more fetches were made and none came counts
+  against no file — once: the server's fault, not theirs. Only a run that
+  went its course says anything: one that was stopped counts nothing, and
+  one that was held from what it had to fetch (its listing failed, its
+  transfers did not fit, were held back, or were left for a busy server)
+  leaves that "once" as it found it.
+- **Dot-folders are not asked for** (`isHiddenPath`, from its `hidden`).
+  The scanner lists `Rock/.38 Special/…` and a Mac's `._01 Song.mp3`, and
+  `/media` answers 404 for both. An original under such a name is recorded
+  as failed, with that reason, and never fetched; kept at a tier it is the
+  server's conversion, which reads the file itself, and comes — also where
+  the tier would otherwise have kept the file as it is.
+- **Transcodes for a copy are bulk work** (mStream 6.33: `?bulk=1`). The
+  server keeps them out of the cache its listeners are served from and
+  runs a few at once, so no more are asked for than that
+  (`transcodeConcurrency`), and a queue that is full there (`ServerBusy`)
+  fails no file: the run leaves the transcodes for a later one
+  (`SyncRun.deferred`), as it does on a server with no ffmpeg at all
+  (`MirrorConfig.transcodes`).
+
 ## Headless copy (`mstream_mirror`)
 
 The same engine from the command line, for a NAS, a desktop without the app
@@ -116,7 +168,7 @@ with `--user` and the password in the `MSTREAM_PASSWORD` environment
 variable, or put a token in `MSTREAM_TOKEN`; `--password` and `--token`
 take them as arguments too, where every user of the machine can read them
 in the process list. Public-mode servers need neither. Exit codes: 0 ok, 1
-fatal, 2 some files failed (retried next run).
+fatal, 2 some files failed or were left for later (retried next run).
 The copy lands in `<dest>/media/<name>/`, deletions in
 `<dest>/.mstream-trash/<name>/<date>/` for `--retention-days` (30).
 
@@ -125,6 +177,13 @@ Add `--quality opus-96` (a tier, `<codec>-<kbps>`: mp3, opus or aac at
 the original — under `<dest>/media-transcoded/<tier>/<name>/`, with the
 codec's extension, never checked against the original's size or hash.
 `--list-rules` shows the tier after such a rule.
+
+A file whose transfer fails three runs in a row is passed over until it
+changes on the server; `--retry-failed` tries those again as well. On a
+server that takes bulk transcodes (mStream 6.33), a tier's files are asked
+for as bulk work, as many at a time as the server runs, and a full queue
+there is waited out. A server with no working ffmpeg is not asked for
+transcodes at all: the run says how many it left for later and exits 2.
 
 An original that broke off mid-transfer keeps its partial under
 `<dest>/.mstream-tmp/<name>/` and resumes next run (`Range`, guarded by

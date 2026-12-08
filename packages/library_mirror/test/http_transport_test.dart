@@ -93,6 +93,76 @@ void main() {
         throwsA(isA<HttpException>()));
   });
 
+  test('bulk transcodes: asked for as such, a full queue waited out, and given up on as the server\'s doing', () async {
+    final tmp = Directory.systemTemp.createTempSync('http_bulk_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    expect(server.transcode('/m/x.flac', const Tier('mp3', 320), bulk: true).toString(),
+        'http://h:3000/transcode/m/x.flac?codec=mp3&bitrate=320k&bulk=1&token=tok');
+
+    // What the server says of itself.
+    http.Client api(Object? body, [int status = 200]) =>
+        MockClient((r) async => http.Response(body is String ? body : jsonEncode(body), status));
+    expect(
+        await server.bulkTranscodes(api({
+          'features': {
+            'transcode': {'defaultCodec': 'opus', 'bulk': {'concurrency': 2}}
+          }
+        })),
+        2);
+    expect(await server.bulkTranscodes(api({'features': {'transcode': {'defaultCodec': 'opus'}}})), isNull);
+    expect(await server.bulkTranscodes(api({'features': {'transcode': false}})), isNull);
+    expect(await server.bulkTranscodes(api('nope', 404)), isNull);
+    expect(await server.bulkTranscodes(api('not json')), isNull);
+
+    // And whether it can transcode at all: false only where it says so.
+    expect(
+        await server.transcoding(api({
+          'features': {
+            'transcode': {'defaultCodec': 'opus', 'bulk': {'concurrency': 2}}
+          }
+        })),
+        (able: true, bulk: 2));
+    expect(await server.transcoding(api({'features': {'transcode': {'defaultCodec': 'opus'}}})),
+        (able: true, bulk: null));
+    expect(await server.transcoding(api({'features': {'transcode': false}})), (able: false, bulk: null));
+    expect(await server.transcoding(api({'features': {}})), (able: null, bulk: null),
+        reason: 'a server from before the field says nothing');
+    expect(await server.transcoding(api('nope', 404)), (able: null, bulk: null));
+    expect(await server.transcoding(api('not json')), (able: null, bulk: null));
+
+    // The queue is full once, then has room.
+    var asked = 0;
+    final busyOnce = MockClient((r) async {
+      expect(r.url.queryParameters['bulk'], '1');
+      return ++asked == 1
+          ? http.Response('{"error":"too many bulk transcodes queued"}', 503, headers: {'retry-after': '1'})
+          : http.Response.bytes([7, 7], 200);
+    });
+    final dest = p.join(tmp.path, 'a.part');
+    final waited = Stopwatch()..start();
+    await HttpDownloader(server, busyOnce, bulk: true).download('/m/a.flac', dest, tier: const Tier('mp3', 128));
+    expect(asked, 2);
+    expect(waited.elapsed, greaterThanOrEqualTo(const Duration(milliseconds: 900)));
+    expect(File(dest).readAsBytesSync(), [7, 7]);
+
+    // It stays full past what a file is waited for: the server is busy.
+    final always = MockClient((_) async => http.Response('busy', 503, headers: {'retry-after': '10'}));
+    await expectLater(
+        HttpDownloader(server, always, bulk: true, busyWait: const Duration(seconds: 5))
+            .download('/m/a.flac', dest, tier: const Tier('mp3', 128)),
+        throwsA(isA<ServerBusy>()));
+
+    // Any other 503 — and every one for a client that asked for no bulk
+    // work — is the file's own failure, as before.
+    await expectLater(
+        HttpDownloader(server, MockClient((_) async => http.Response('down', 503)), bulk: true)
+            .download('/m/a.flac', dest, tier: const Tier('mp3', 128)),
+        throwsA(isA<HttpException>()));
+    await expectLater(
+        HttpDownloader(server, always).download('/m/a.flac', dest, tier: const Tier('mp3', 128)),
+        throwsA(isA<HttpException>()));
+  });
+
   test('an interrupted original resumes with Range + If-Range; a changed file comes back whole', () async {
     final tmp = Directory.systemTemp.createTempSync('http_resume_');
     addTearDown(() => tmp.deleteSync(recursive: true));

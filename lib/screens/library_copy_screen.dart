@@ -198,7 +198,8 @@ class _LibraryCopyScreenState extends State<LibraryCopyScreen> {
   /// tier, one choice per server. Hidden when the server cannot transcode.
   Widget _qualityRule(AppLocalizations l) {
     if (server.transcodeAvailable == false) return const SizedBox.shrink();
-    final value = MirrorManager.qualities.contains(server.mirrorQuality)
+    final qualities = MirrorManager.qualitiesOf(server);
+    final value = qualities.contains(server.mirrorQuality)
         ? server.mirrorQuality
         : Quality.original;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -217,7 +218,7 @@ class _LibraryCopyScreenState extends State<LibraryCopyScreen> {
             dropdownColor: VelvetColors.surface,
             style: _body,
             items: [
-              for (final q in MirrorManager.qualities)
+              for (final q in qualities)
                 DropdownMenuItem(value: q, child: Text(_qualityLabel(l, q))),
             ],
             onChanged: (v) {
@@ -335,6 +336,20 @@ class _LibraryCopyScreenState extends State<LibraryCopyScreen> {
         const SizedBox(width: 6),
         Expanded(
             child: Text(l.downloadWaitingWifi,
+                style: TextStyle(color: VelvetColors.warning, fontSize: 12))),
+      ]));
+    }
+    // The server had no room to convert some of the files (or cannot
+    // convert right now): they are asked for again on the next run. Said
+    // for the same reason — an album kept at a quality it does not have
+    // yet looks like a fault.
+    if (!running && (st?.deferred ?? 0) > 0) {
+      children.add(const SizedBox(height: 4));
+      children.add(Row(children: [
+        Icon(Icons.hourglass_empty, size: 14, color: VelvetColors.warning),
+        const SizedBox(width: 6),
+        Expanded(
+            child: Text(l.libraryCopyWaitingServer,
                 style: TextStyle(color: VelvetColors.warning, fontSize: 12))),
       ]));
     }

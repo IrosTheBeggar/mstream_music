@@ -14,12 +14,79 @@ class PlanOptions {
   final int mtimeToleranceMs;
   final int dstSkewMs;
 
+  /// A copy whose fetch failed this many runs in a row is passed over for
+  /// as long as the server's file is the one that failed
+  /// ([LocalFile.tries], [LocalFile.failedAs]): fetching it again every run
+  /// only spends the data again. 0: never give up. A port of the SD card
+  /// transfer's rule (mstream-terminal-player, `GIVE_UP_RUNS`).
+  final int giveUpAfter;
+
+  /// Try the copies that were given up on once more — a run the user asked
+  /// for by hand. They are planned like any other, and named in
+  /// [Plan.retried]; one that fails again starts its count over.
+  final bool retryGivenUp;
+
   const PlanOptions({
     this.scanning = false,
     this.trashUnwanted = true,
     this.mtimeToleranceMs = 2000,
     this.dstSkewMs = 3600 * 1000,
+    this.giveUpAfter = 3,
+    this.retryGivenUp = false,
   });
+}
+
+/// What the device a copy is kept for can play, and what stands in for a
+/// file it cannot.
+///
+/// A port of the SD card transfer's rule (mstream-terminal-player,
+/// `src/device/card/plan.rs`, `decide`): a file goes on the device as the
+/// server has it when its player plays it, and is converted by the server
+/// when it does not. There the player's abilities are read off the card;
+/// here the app says what its platform's player cannot decode.
+class DeviceProfile {
+  /// Extensions (lower case, no dot) the device's player cannot decode.
+  final Set<String> unplayable;
+
+  /// The tier a file the player cannot decode is kept at INSTEAD of the
+  /// original — only the stand-in is kept: the original could not be
+  /// played, and would take its room twice. Null: such files are kept as
+  /// they are (a server that cannot transcode; no player to care).
+  final String? standIn;
+
+  const DeviceProfile({this.unplayable = const {}, this.standIn});
+
+  /// Every file as the rule says: no player to convert for.
+  static const DeviceProfile any = DeviceProfile();
+
+  bool plays(String path) => !unplayable.contains(extensionOf(path));
+}
+
+/// The quality the copy of [t] is kept at when a rule asks for it at
+/// [quality], on [device]:
+///
+///  - a rule for the ORIGINAL files keeps the original where the device
+///    plays it, and its stand-in ([DeviceProfile.standIn]) where it does
+///    not;
+///  - a rule for a TIER converts — but not a file that is already in the
+///    tier's codec at no more than its bitrate ([Tier.keepsOriginal]) and
+///    that the device plays: that one is kept as it is. Unless the server
+///    would not serve it as it is ([isHiddenPath]: `/media` answers 404
+///    under a dot-named folder or file, while its transcoder reads the
+///    file itself): then the tier's conversion is the copy that can come.
+///
+/// Pure. The answer names the tree the copy lives in, so a mixed rule is
+/// simply two plans: its originals with the originals, the rest with the
+/// tier.
+String resolveQuality(RemoteTrack t, String quality, DeviceProfile device) {
+  final plays = device.plays(t.path);
+  final tier = Tier.parse(quality);
+  if (tier == null) {
+    return plays || device.standIn == null ? Quality.original : device.standIn!;
+  }
+  return plays && tier.keepsOriginal(t) && !isHiddenPath(t.path)
+      ? Quality.original
+      : quality;
 }
 
 /// A local file the server now lists under a different path: moved, not
@@ -49,6 +116,16 @@ class Plan {
   /// Wanted paths that would collide on a case-folding filesystem. Skipped,
   /// never clobbered.
   final List<String> conflicts;
+
+  /// Wanted paths passed over: their fetch failed
+  /// [PlanOptions.giveUpAfter] runs in a row, and the server's file has not
+  /// changed since.
+  final List<String> givenUp;
+
+  /// Wanted paths that had been given up on and are planned all the same,
+  /// because the run was told to try them again
+  /// ([PlanOptions.retryGivenUp]). Each is among [downloads] or [replaces].
+  final List<String> retried;
   final int unchanged;
 
   /// Bytes the transfers need: the new copies. A replace's old copy is not
@@ -69,6 +146,8 @@ class Plan {
     required this.conflicts,
     required this.unchanged,
     required this.bytesNeeded,
+    this.givenUp = const [],
+    this.retried = const [],
     this.quality = Quality.original,
   });
 
@@ -150,8 +229,24 @@ Plan plan({
   final renames = <Rename>[];
   final adoptions = <Adoption>[];
   final claimed = <String>{};
+  final givenUp = <String>[];
+  final retried = <String>[];
   var unchanged = 0;
   var bytes = 0;
+
+  // The fetch of this copy has failed often enough, as the file the server
+  // still has: not asked for again until it changes — unless this run was
+  // told to try such copies once more, which is noted.
+  bool passedOver(LocalFile? l, RemoteTrack r) {
+    final spent = l != null &&
+        options.giveUpAfter > 0 &&
+        l.tries >= options.giveUpAfter &&
+        l.failedAs == r.version;
+    if (!spent) return false;
+    if (!options.retryGivenUp) return true;
+    retried.add(r.path);
+    return false;
+  }
 
   for (final path in wanted) {
     if (conflicts.contains(path)) continue;
@@ -162,20 +257,31 @@ Plan plan({
       final orphan = r.hash == null ? null : orphansByHash[r.hash!];
       if (orphan != null && claimed.add(orphan.path)) {
         renames.add(Rename(orphan, r));
+      } else if (passedOver(l, r)) {
+        givenUp.add(path);
       } else {
         downloads.add(r);
         bytes += needed(r);
       }
     } else if (tier == null && l.hash == null) {
       if (r.size != null && l.size != null && r.size != l.size) {
-        replaces.add(r);
-        bytes += r.size ?? 0;
+        if (passedOver(l, r)) {
+          givenUp.add(path);
+        } else {
+          replaces.add(r);
+          bytes += r.size ?? 0;
+        }
       } else {
         adoptions.add(Adoption(r, l));
       }
     } else if (_changed(r, l, options, tier)) {
-      replaces.add(r);
-      bytes += needed(r);
+      // The copy that is there stays, and goes on playing.
+      if (passedOver(l, r)) {
+        givenUp.add(path);
+      } else {
+        replaces.add(r);
+        bytes += needed(r);
+      }
     } else {
       unchanged++;
     }
@@ -198,6 +304,8 @@ Plan plan({
     adoptions: adoptions,
     trashes: trashes,
     conflicts: conflicts.toList()..sort(),
+    givenUp: givenUp,
+    retried: retried,
     unchanged: unchanged,
     bytesNeeded: bytes,
     quality: quality,

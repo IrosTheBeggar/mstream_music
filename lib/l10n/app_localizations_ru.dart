@@ -1367,6 +1367,10 @@ class AppLocalizationsRu extends AppLocalizations {
   String get libraryCopyPreparing => 'Проверка сервера…';
 
   @override
+  String get libraryCopyWaitingServer =>
+      'Ожидание конвертации некоторых файлов сервером';
+
+  @override
   String get libraryCopySyncNow => 'Синхронизировать сейчас';
 
   @override

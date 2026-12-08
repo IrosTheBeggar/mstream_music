@@ -1355,6 +1355,10 @@ class AppLocalizationsDe extends AppLocalizations {
   String get libraryCopyPreparing => 'Server wird geprüft…';
 
   @override
+  String get libraryCopyWaitingServer =>
+      'Wartet darauf, dass der Server einige Dateien umwandelt';
+
+  @override
   String get libraryCopySyncNow => 'Jetzt synchronisieren';
 
   @override

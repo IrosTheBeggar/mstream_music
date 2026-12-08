@@ -360,6 +360,7 @@
   "libraryCopyStatus": "Ultima sincronizzazione {when} · {files} file · {size}",
   "libraryCopySyncing": "Sincronizzazione… {done} di {total}",
   "libraryCopyPreparing": "Controllo del server…",
+  "libraryCopyWaitingServer": "In attesa che il server converta alcuni file",
   "libraryCopySyncNow": "Sincronizza ora",
   "libraryCopyFailed": "{n, plural, one{{n} file non riuscito} other{{n} file non riusciti}}",
   "libraryCopyFailedTitle": "File non riusciti",

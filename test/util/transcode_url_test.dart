@@ -14,5 +14,8 @@ void main() {
         'http://h:3000/transcode/m/x.mp3?codec=mp3&bitrate=128k');
     expect(buildServerDownloadUrl(s, '/m/x.mp3'), 'http://h:3000/media/m/x.mp3?token=JWT',
         reason: 'a download still fetches the original');
+    // As one file of a long job, where the server knows the flag.
+    expect(buildServerTranscodeUrl(s, '/m/x.flac', codec: 'mp3', bitrate: '320k', bulk: true),
+        'http://h:3000/transcode/m/x.flac?codec=mp3&bitrate=320k&bulk=1&token=JWT');
   });
 }

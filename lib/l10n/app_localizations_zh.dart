@@ -1283,6 +1283,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get libraryCopyPreparing => '正在检查服务器…';
 
   @override
+  String get libraryCopyWaitingServer => '等待服务器转换部分文件';
+
+  @override
   String get libraryCopySyncNow => '立即同步';
 
   @override

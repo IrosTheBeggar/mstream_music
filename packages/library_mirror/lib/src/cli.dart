@@ -53,6 +53,10 @@ ArgParser buildParser() => ArgParser()
       defaultsTo: '30', help: 'Days a trashed file is kept (0 = forever)')
   ..addOption('concurrency', defaultsTo: '3')
   ..addOption('page-size', defaultsTo: '2000')
+  ..addFlag('retry-failed',
+      negatable: false,
+      help: 'Also try the files that were given up on (three failed runs '
+          'in a row; they are tried again anyway once they change)')
   ..addFlag('quiet', abbr: 'q', negatable: false, help: 'Only the summary')
   ..addFlag('help', abbr: 'h', negatable: false);
 
@@ -83,7 +87,9 @@ String summarize(SyncRun run) => run.error != null
     ? 'failed: ${run.error}'
     : 'ok — ${run.downloaded} new, ${run.replaced} replaced, '
         '${run.renamed} renamed, ${run.trashed} trashed, '
-        '${run.failed} failed, ${run.unchanged} unchanged';
+        '${run.failed} failed, ${run.unchanged} unchanged'
+        '${run.deferred > 0 ? ', ${run.deferred} left for later '
+            '(the server cannot transcode them now)' : ''}';
 
 /// Runs the headless mirror once and returns the exit code. Rules live in
 /// the index next to the copy, so `--keep` is needed once (with `--quality`
@@ -174,15 +180,27 @@ Future<int> runCli(List<String> args,
         : MirrorServer(base,
             token: (r['token'] as String?) ?? env['MSTREAM_TOKEN']);
 
+    // A server that takes bulk transcodes says how many it runs at once:
+    // a tier's files are then asked for as bulk work, that many at a time.
+    // One with no working ffmpeg says that too: its transcodes are not
+    // asked for at all — each would be an error counted against its file,
+    // and given up on before ffmpeg is there.
+    final says = rules.any((s) => Tier.parse(s.quality) != null)
+        ? await server.transcoding(c)
+        : (able: null, bulk: null);
+    final bulk = says.bulk;
     final cfg = MirrorConfig.under(dest, name,
         artRoot: p.join(dest, 'art', name),
         retentionDays: int.parse(r['retention-days'] as String),
         concurrency: int.parse(r['concurrency'] as String),
-        pageSize: int.parse(r['page-size'] as String));
+        pageSize: int.parse(r['page-size'] as String),
+        transcodes: says.able != false,
+        transcodeConcurrency: bulk,
+        retryGivenUp: r['retry-failed'] as bool);
     final runner = MirrorRunner(
       index: index,
       manifest: HttpManifestClient(server, c),
-      downloader: HttpDownloader(server, c),
+      downloader: HttpDownloader(server, c, bulk: bulk != null),
       lists: HttpListsClient(server, c),
       art: HttpArtClient(server, c),
     );
@@ -194,7 +212,9 @@ Future<int> runCli(List<String> args,
     });
     o.writeln(summarize(run));
     if (run.error != null) return CliExit.fatal;
-    return run.failed > 0 ? CliExit.partial : CliExit.ok;
+    // Files left for a later run — failed, or waiting on the server's
+    // transcoder — make the copy a partial one.
+    return run.failed > 0 || run.deferred > 0 ? CliExit.partial : CliExit.ok;
   } on FormatException catch (x) {
     e.writeln(x.message);
     return CliExit.fatal;

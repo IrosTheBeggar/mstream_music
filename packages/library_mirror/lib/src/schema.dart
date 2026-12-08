@@ -12,7 +12,7 @@
 /// composite key: the FTS5 external-content table addresses rows by it, and an
 /// implicit rowid on a WITHOUT-INTEGER-PRIMARY-KEY table may change on VACUUM,
 /// which would silently desync the search index.
-const int kSchemaVersion = 3;
+const int kSchemaVersion = 4;
 
 const List<String> _v1 = [
   '''
@@ -211,6 +211,15 @@ const List<String> _v3 = [
   "DELETE FROM meta WHERE key IN ('revision', 'lists_revision')",
 ];
 
+/// v4: a copy's fetch that keeps failing is given up on (`tries`, the runs
+/// in a row it failed in) for as long as the server's file is the one that
+/// failed (`failed_as`, its modified time and size then) — see
+/// `PlanOptions.giveUpAfter`.
+const List<String> _v4 = [
+  'ALTER TABLE local_files ADD COLUMN tries INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE local_files ADD COLUMN failed_as TEXT',
+];
+
 /// Statements that take an index at schema [from] to [to] (default: the
 /// current version). `from` 0 is an empty database.
 List<String> upgradeStatements(int from, {int to = kSchemaVersion}) =>
@@ -218,6 +227,7 @@ List<String> upgradeStatements(int from, {int to = kSchemaVersion}) =>
       if (from < 1 && to >= 1) ..._v1,
       if (from < 2 && to >= 2) ..._v2,
       if (from < 3 && to >= 3) ..._v3,
+      if (from < 4 && to >= 4) ..._v4,
     ]);
 
 /// Statements that take an empty database to [kSchemaVersion].

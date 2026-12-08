@@ -49,7 +49,7 @@ void main() {
     db.execute("INSERT INTO meta (server, key, value) VALUES ('s', 'imported', '4')");
     db.execute("INSERT INTO remote_tracks (server, id, path, title, seen_rev) VALUES ('s', 1, '/m/a.mp3', 'A', 'r9')");
     LibraryIndex.migrate(db);
-    expect(db.select('PRAGMA user_version').first.columnAt(0), 3);
+    expect(db.select('PRAGMA user_version').first.columnAt(0), kSchemaVersion);
     expect(db.select('SELECT has_lyrics FROM remote_tracks').single['has_lyrics'], isNull);
     expect(db.select('SELECT seen_rev FROM remote_tracks').single['seen_rev'], isNull,
         reason: 'so the walk that follows prunes whatever it does not list again');
@@ -195,6 +195,24 @@ void main() {
       expect(ix.subscriptionsFor('t').single.key, 'Other');
       expect(ix.subscriptionsFor('s').single.kind, RuleKind.album);
     });
+  });
+
+  test('a v3 index gains the failure count, at nought for the rows it has', () {
+    final db = sqlite3.openInMemory();
+    for (final s in upgradeStatements(0, to: 3)) {
+      db.execute(s);
+    }
+    db.execute('PRAGMA user_version = 3');
+    db.execute("INSERT INTO local_files (server, path, quality, local_path, state, origin, error) "
+        "VALUES ('s', '/m/a.mp3', 'original', '/dl/a.mp3', 'failed', 'mirror', 'boom')");
+    db.execute("INSERT INTO meta (server, key, value) VALUES ('s', 'revision', 'r9')");
+    LibraryIndex.migrate(db);
+    expect(db.select('PRAGMA user_version').first.columnAt(0), 4);
+    final row = db.select('SELECT tries, failed_as, error FROM local_files').single;
+    expect((row['tries'], row['failed_as'], row['error']), (0, null, 'boom'));
+    expect(db.select("SELECT value FROM meta WHERE key = 'revision'").single['value'], 'r9',
+        reason: 'nothing to walk again for');
+    db.close();
   });
 
   test('outbox: in order, done removes, failed counts, removeServer clears', () {

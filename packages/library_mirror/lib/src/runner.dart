@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -6,6 +7,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'audio_length.dart';
 import 'index_db.dart';
 import 'models.dart';
 import 'planner.dart';
@@ -47,6 +49,27 @@ class MirrorConfig {
   final int concurrency;
   final int pageSize;
 
+  /// What this device's player can decode, and the tier that stands in for
+  /// a file it cannot — see [resolveQuality]. The default converts nothing
+  /// on the player's account.
+  final DeviceProfile device;
+
+  /// Whether the server can transcode at all right now (it has an ffmpeg).
+  /// Off, no transcode is asked for — each would only fail — and what
+  /// needs one waits ([SyncRun.deferred]): a copy that is here stays, an
+  /// original that was to give way to its stand-in is not let go.
+  final bool transcodes;
+
+  /// How many transcodes are asked of the server at once; null = as many
+  /// as [concurrency]. A server that queues bulk transcodes behind a cap
+  /// says how many it runs (`features.transcode.bulk.concurrency`): asking
+  /// for more only fills its queue.
+  final int? transcodeConcurrency;
+
+  /// See [PlanOptions.giveUpAfter] and [PlanOptions.retryGivenUp].
+  final int giveUpAfter;
+  final bool retryGivenUp;
+
   const MirrorConfig({
     required this.server,
     required this.mediaRoot,
@@ -59,6 +82,11 @@ class MirrorConfig {
     this.transfers = true,
     this.concurrency = 3,
     this.pageSize = 2000,
+    this.device = DeviceProfile.any,
+    this.transcodes = true,
+    this.transcodeConcurrency,
+    this.giveUpAfter = 3,
+    this.retryGivenUp = false,
   });
 
   /// The standard layout under the app's download location:
@@ -71,7 +99,12 @@ class MirrorConfig {
           bool wifiOnly = false,
           bool transfers = true,
           int concurrency = 3,
-          int pageSize = 2000}) =>
+          int pageSize = 2000,
+          DeviceProfile device = DeviceProfile.any,
+          bool transcodes = true,
+          int? transcodeConcurrency,
+          int giveUpAfter = 3,
+          bool retryGivenUp = false}) =>
       MirrorConfig(
         server: server,
         mediaRoot: p.join(downloadDir, 'media', server),
@@ -84,6 +117,11 @@ class MirrorConfig {
         transfers: transfers,
         concurrency: concurrency,
         pageSize: pageSize,
+        device: device,
+        transcodes: transcodes,
+        transcodeConcurrency: transcodeConcurrency,
+        giveUpAfter: giveUpAfter,
+        retryGivenUp: retryGivenUp,
       );
 
   /// The tree the copies of [quality] live in: [mediaRoot] for the
@@ -217,6 +255,12 @@ class MirrorRunner {
   /// in the temp tree for the next run to resume.
   final Set<String> _keepPartials = {};
 
+  /// The copies this run failed to get, each with the server's file as it
+  /// was ([RemoteTrack.version]) and whether a fetch was made for it —
+  /// counted against them when the run ends ([_countMissed]).
+  final List<({String path, String quality, String version, bool fetched})>
+      _missed = [];
+
   MirrorRunner({
     required this.index,
     required this.manifest,
@@ -234,9 +278,12 @@ class MirrorRunner {
       void Function(MirrorProgress)? onProgress,
       bool Function()? isCancelled}) async {
     _keepPartials.clear();
+    _missed.clear();
     final started = now().millisecondsSinceEpoch;
     var downloaded = 0, replaced = 0, renamed = 0, trashed = 0, failed = 0;
-    var unchanged = 0, conflicts = 0, bytes = 0, pending = 0;
+    var unchanged = 0, conflicts = 0, bytes = 0, pending = 0, deferred = 0;
+    // Fetches asked of the server, and those that came — see [_countMissed].
+    var asked = 0, came = 0;
     String? error;
     bool cancelled() => isCancelled?.call() ?? false;
     // Between the phases that come before any transfer: a run asked to
@@ -267,10 +314,30 @@ class MirrorRunner {
         return (remote, index.localFilesAll(c.server), _expandRules(c, remote));
       });
       // The required-by edges are written once the snapshot is let go.
+      // Each file is then kept at the quality its rule's wish comes to on
+      // this device ([resolveQuality]): the original where the player plays
+      // it and a stand-in where it does not; under a tier, the original
+      // where converting it would gain nothing.
+      final decides = c.device.unplayable.isNotEmpty ||
+          rules.any((r) => Tier.parse(r.$1.quality) != null);
+      final byPath =
+          decides ? {for (final t in remote) t.path: t} : const <String, RemoteTrack>{};
       final wanted = <String, Set<String>>{};
       for (final (rule, paths) in rules) {
         index.setSubscriptionFiles(rule.id!, c.server, paths, rule: rule);
-        (wanted[rule.quality] ??= {}).addAll(paths);
+        // The rule's own quality is planned even when none of its files
+        // end up there: what an earlier run kept at it is then let go.
+        final asked = wanted[rule.quality] ??= {};
+        if (!decides) {
+          asked.addAll(paths);
+          continue;
+        }
+        for (final path in paths) {
+          final t = byPath[path];
+          final quality =
+              t == null ? rule.quality : resolveQuality(t, rule.quality, c.device);
+          (quality == rule.quality ? asked : (wanted[quality] ??= {})).add(path);
+        }
       }
       // One plan per quality: every tier a rule asks for, plus any a row
       // still sits in, so a tier nobody wants any more is let go.
@@ -285,7 +352,10 @@ class MirrorRunner {
             remote: remote,
             local: local,
             wanted: wanted[q] ?? const {},
-            options: PlanOptions(scanning: scanning),
+            options: PlanOptions(
+                scanning: scanning,
+                giveUpAfter: c.giveUpAfter,
+                retryGivenUp: c.retryGivenUp),
             quality: q,
           ),
       ];
@@ -293,6 +363,14 @@ class MirrorRunner {
         unchanged += pl.unchanged;
         conflicts += pl.conflicts.length;
       }
+      // A run asked to try what was given up on: those copies start over
+      // here, in the index — not only in this run's plan, which may not
+      // get to them (held back, the server busy, a stop).
+      final again = [
+        for (final pl in plans)
+          for (final path in pl.retried) (path: path, quality: pl.quality)
+      ];
+      if (again.isNotEmpty) index.forgive(c.server, again);
       // Expired trash goes first: it is room the run may count on.
       await _sweepTrash(c);
 
@@ -411,29 +489,54 @@ class MirrorRunner {
           await _preflight(c, needed);
           var next = 0;
           var done = 0;
+          // Transcodes are asked for a few at a time, whatever the pool's
+          // size — and not at all once the server said it has no room: the
+          // rest of them wait for a later run, the originals go on.
+          final transcodes = _Gate(c.transcodeConcurrency ?? c.concurrency);
+          var busy = !c.transcodes;
+          // Said before the first file lands, which can be a while coming
+          // (a large file, a transcode queued on a busy server): the run
+          // is past its checks and on to the transfers.
+          onProgress
+              ?.call(MirrorProgress('transfer', 0, transfers.length, failed));
           Future<void> worker() async {
             while (!cancelled()) {
               final k = next++;
               if (k >= transfers.length) return;
               final (t, replace, quality) = transfers[k];
+              final converted = Tier.parse(quality) != null;
+              if (converted) await transcodes.enter();
               try {
-                // Landed first, added after: `bytes += await …` would read
-                // the counter before the await and lose the other workers'
-                // adds.
-                final landed = await _fetch(c, t,
-                    quality: quality,
-                    replace: replace,
-                    bucket: bucket,
-                    cancelled: cancelled);
-                bytes += landed;
-                if (replace) {
-                  replaced++;
+                if (converted && busy) {
+                  deferred++;
                 } else {
-                  downloaded++;
+                  asked++;
+                  // Landed first, added after: `bytes += await …` would
+                  // read the counter before the await and lose the other
+                  // workers' adds.
+                  final landed = await _fetch(c, t,
+                      quality: quality,
+                      replace: replace,
+                      bucket: bucket,
+                      cancelled: cancelled);
+                  came++;
+                  bytes += landed;
+                  if (replace) {
+                    replaced++;
+                  } else {
+                    downloaded++;
+                  }
                 }
+              } on ServerBusy {
+                // Not asked of the file, as far as its count goes.
+                asked--;
+                busy = true;
+                deferred++;
               } catch (_) {
                 // A transfer cut short by a cancel is not a failed file.
                 if (!cancelled()) failed++;
+              } finally {
+                if (converted) transcodes.leave();
               }
               done++;
               onProgress?.call(
@@ -477,6 +580,18 @@ class MirrorRunner {
       error = '$e';
     }
 
+    // What failed is counted against the files — or, when nothing came at
+    // all, against the server.
+    try {
+      _countMissed(c,
+          asked: asked,
+          came: came,
+          stopped: cancelled(),
+          held: error != null || pending > 0 || deferred > 0);
+    } catch (e) {
+      error ??= '$e';
+    }
+
     final run = SyncRun(
       server: c.server,
       started: started,
@@ -492,6 +607,7 @@ class MirrorRunner {
       bytes: bytes,
       error: error,
       pending: pending,
+      deferred: deferred,
     );
     index.recordRun(run);
     onProgress?.call(MirrorProgress('done', downloaded + replaced, downloaded + replaced + failed, failed));
@@ -787,7 +903,7 @@ class MirrorRunner {
           await _trash(c, r.from, bucket);
         } catch (_) {}
       }
-      _recordFailure(c, r.to, quality, e, old: target);
+      _recordFailure(c, r.to, quality, e, old: target, fetched: false);
       return _Renamed.refused;
     }
   }
@@ -864,10 +980,19 @@ class MirrorRunner {
     final tier = Tier.parse(quality);
     final dest = c.localPathFor(t.path, quality: quality);
     final old = index.localFile(c.server, t.path, quality: quality);
+    // An original the server lists but will not serve: not asked for at
+    // all (every run would get a 404 for it). A tier's conversion is read
+    // off the disk by the server, and comes.
+    if (tier == null && isHiddenPath(t.path)) {
+      final e = StateError('the server does not serve a file under a name '
+          'that starts with a dot');
+      _recordFailure(c, t, quality, e, old: old, fetched: false);
+      throw e;
+    }
     final problem = await _nameProblemFor(c, t.path, quality);
     if (problem != null) {
       final e = StateError(problem);
-      _recordFailure(c, t, quality, e, old: old);
+      _recordFailure(c, t, quality, e, old: old, fetched: false);
       throw e;
     }
     if (replace) return false;
@@ -946,10 +1071,11 @@ class MirrorRunner {
         }
       } else if (size == 0) {
         throw StateError('empty transcode');
-      } else if (tier.extension == 'ogg' && !await oggStreamEnded(f)) {
+      } else {
         // The server ends the response cleanly even when its encoder died
-        // mid-file; an Ogg stream that never reached its last page did.
-        throw StateError('incomplete transcode');
+        // mid-file. The stream's own length says whether all of it came.
+        final problem = await _transcodeProblem(f, tier, t);
+        if (problem != null) throw StateError('incomplete transcode: $problem');
       }
       await _stamp(f, t);
       // The file in the way makes room: to the trash when it was somebody's
@@ -979,24 +1105,47 @@ class MirrorRunner {
         } catch (_) {}
       }
       // Stopped is not failed: no row says so, and the next run picks the
-      // transfer up.
-      if (cancelled?.call() ?? false) rethrow;
+      // transfer up. Nor is a server with no room for the transcode.
+      if (e is ServerBusy || (cancelled?.call() ?? false)) rethrow;
       // A replace that did not happen leaves the copy it was to replace —
       // still in place, still playable — and its row; the next run sees the
-      // same difference and tries again.
+      // same difference and tries again (the failure is counted on that
+      // row all the same: a replace that never works is given up on too).
       final intact = old != null &&
           old.state == LocalState.ok &&
           await there.exists();
-      if (!intact) _recordFailure(c, t, quality, e, old: old, origin: origin);
+      if (intact) {
+        _missed.add(
+            (path: t.path, quality: quality, version: t.version, fetched: true));
+      } else {
+        _recordFailure(c, t, quality, e, old: old, origin: origin);
+      }
       rethrow;
+    }
+  }
+
+  /// Why the transcode in [f] is not all of [t] at [tier] — its length read
+  /// from its own bytes and held to the manifest's ([transcodeLength],
+  /// [lengthProblem]) — or null when it is.
+  Future<String?> _transcodeProblem(File f, Tier tier, RemoteTrack t) async {
+    try {
+      final heard = await transcodeLength(f, tier.codec);
+      final seconds = t.duration;
+      return lengthProblem(
+          heard, seconds == null ? null : (seconds * 1000).round());
+    } on FormatException catch (e) {
+      return e.message;
     }
   }
 
   /// A `failed` row for a copy that did not land, with the reason — what
   /// the status screen lists. Keeps what an earlier row knew of the copy,
-  /// its owner first of all.
+  /// its owner first of all, and how often its fetch has failed; this run
+  /// is added to that count when it ends ([_countMissed]). [fetched]: a
+  /// fetch was made for it (not: a name the volume cannot hold, a path the
+  /// server does not serve).
   void _recordFailure(MirrorConfig c, RemoteTrack t, String quality, Object e,
-      {LocalFile? old, String? origin}) {
+      {LocalFile? old, String? origin, bool fetched = true}) {
     final at = _pathOrEmpty(c, t.path, quality);
     index.upsertLocal(LocalFile(
       server: c.server,
@@ -1010,7 +1159,49 @@ class MirrorRunner {
       hash: old?.hash,
       error: '$e',
       verifiedAt: now().millisecondsSinceEpoch,
+      tries: old?.tries ?? 0,
+      failedAs: old?.failedAs,
     ));
+    _missed.add(
+        (path: t.path, quality: quality, version: t.version, fetched: fetched));
+  }
+
+  /// Adds this run to the count of every copy it failed to get
+  /// ([LocalFile.tries]) — unless the server is to blame: two or more
+  /// fetches asked for and none came (one alone cannot tell a bad file from
+  /// a bad server). Then the fetched ones are let off, once: files that
+  /// always fail, with nothing else to fetch, look the same at every run,
+  /// and the next such run counts them like any other. A port of the SD
+  /// card transfer's rule (mstream-terminal-player, `servers_fault`).
+  ///
+  /// As there, only a run that went its course says anything. One that was
+  /// [stopped] counts nothing: the fetches the stop cut short were not the
+  /// server's failures, nor the files'. And one that was [held] from what
+  /// it had to fetch — its listing failed, its transfers did not fit, were
+  /// held back for Wi-Fi, or were left for a server with no room to
+  /// transcode — leaves the mark of the last all-failed run as it found
+  /// it: cleared there, every other all-failed run would be let off again.
+  /// A run that had nothing to fetch is a run like any other: nothing
+  /// failed in it, and the mark goes.
+  void _countMissed(MirrorConfig c,
+      {required int asked,
+      required int came,
+      required bool stopped,
+      required bool held}) {
+    if (stopped) return;
+    final before = index.meta(c.server, 'fault_run') != null;
+    final fault = held && asked == 0 ? before : asked >= 2 && came == 0;
+    if (fault != before) index.setMeta(c.server, 'fault_run', fault ? '1' : null);
+    if (c.giveUpAfter <= 0 || _missed.isEmpty) return;
+    final letOff = fault && !before;
+    index.countFailures(
+        c.server,
+        [
+          for (final m in _missed)
+            if (!(letOff && m.fetched))
+              (path: m.path, quality: m.quality, version: m.version)
+        ],
+        giveUpAfter: c.giveUpAfter);
   }
 
   /// A copy of [t] at [quality] that an earlier run moved to the trash and
@@ -1248,34 +1439,6 @@ class MirrorRunner {
       List.generate(12, (_) => _rng.nextInt(36).toRadixString(36)).join();
 }
 
-/// Whether the Ogg file [f] ends with a page flagged end-of-stream — what
-/// an encoder that finished writes last, and one that died mid-file never
-/// does. Reads the tail only: a page is at most ~65 KiB, so the last page
-/// header is always inside the window.
-Future<bool> oggStreamEnded(File f) async {
-  const window = 128 * 1024;
-  final raf = await f.open();
-  try {
-    final len = await raf.length();
-    final start = len > window ? len - window : 0;
-    await raf.setPosition(start);
-    final tail = await raf.read(len - start);
-    // 'OggS', stream structure version 0, then the header-type flags.
-    for (var i = tail.length - 6; i >= 0; i--) {
-      if (tail[i] == 0x4f &&
-          tail[i + 1] == 0x67 &&
-          tail[i + 2] == 0x67 &&
-          tail[i + 3] == 0x53 &&
-          tail[i + 4] == 0) {
-        return tail[i + 5] & 0x04 != 0;
-      }
-    }
-    return false;
-  } finally {
-    await raf.close();
-  }
-}
-
 /// The data paths rule [s] pins among [remote]. `library` is a whole vpath
 /// and `folder` a data-path prefix; `album` is every track tagged with that
 /// album name (the same identity the album screens use); `artist` is every
@@ -1308,5 +1471,30 @@ List<String> expandRule(Subscription s, List<RemoteTrack> remote,
       return [for (final t in remote) if (memberPaths.contains(t.path)) t.path];
     default:
       return const [];
+  }
+}
+
+/// Lets a few through at a time: the rest wait their turn, in order.
+class _Gate {
+  int _free;
+  final List<Completer<void>> _waiting = [];
+  _Gate(int size) : _free = size < 1 ? 1 : size;
+
+  Future<void> enter() async {
+    if (_free > 0) {
+      _free--;
+      return;
+    }
+    final turn = Completer<void>();
+    _waiting.add(turn);
+    await turn.future;
+  }
+
+  void leave() {
+    if (_waiting.isNotEmpty) {
+      _waiting.removeAt(0).complete();
+    } else {
+      _free++;
+    }
   }
 }

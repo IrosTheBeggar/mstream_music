@@ -208,7 +208,8 @@ void main() {
     // Progress comes back to the caller, in order, ending with the summary.
     expect(progress.first.phase, 'manifest');
     expect(progress.where((e) => e.phase == 'transfer').map((e) => e.done),
-        [1, 2, 3]);
+        [0, 1, 2, 3],
+        reason: 'the transfers are announced before the first one lands');
     expect(progress.last.phase, 'done');
     expect(progress.last.done, 3);
 
@@ -364,6 +365,7 @@ void main() {
     // which knows of the run itself, before the caller has the run.
     expect(seen, [
       'manifest 0',
+      'report 0+0', 'transfer 0',
       'report 1+0', 'transfer 1',
       'report 2+0', 'transfer 2',
       'report 2+1', 'transfer 3',
@@ -431,7 +433,7 @@ void main() {
         manifest: manifest,
         downloader: dl,
         onProgress: (e) {
-          if (e.phase == 'transfer') stop = true;
+          if (e.phase == 'transfer' && e.done > 0) stop = true;
         },
         isCancelled: () => stop);
     expect(dl.calls, hasLength(1),
@@ -536,7 +538,9 @@ void main() {
             manifest: manifest,
             downloader: dl,
             onProgress: (e) {
-              if (e.phase == 'transfer') throw StateError('no room to draw');
+              if (e.phase == 'transfer' && e.done > 0) {
+                throw StateError('no room to draw');
+              }
             }),
         throwsA(isA<StateError>()
             .having((e) => e.message, 'message', 'no room to draw')));
@@ -646,6 +650,25 @@ void main() {
     }
     expect(await renaming, greaterThan(20),
         reason: 'the playlist was hardly renamed while the runs went on');
+  });
+
+  test('a busy server is told to the run as that, not as a failed file', () async {
+    for (final r in ix.subscriptionsFor('s')) {
+      ix.removeSubscription(r.id!);
+    }
+    ix.addSubscription(const Subscription(
+        server: 's', kind: RuleKind.library, key: 'music', quality: 'mp3-128'));
+    dl.before = (_) => throw const ServerBusy('queue full');
+    final run = await runMirrorInIsolate(
+        indexPath: dbPath,
+        config: MirrorConfig.under(tmp.path, 's', concurrency: 1),
+        manifest: manifest,
+        downloader: dl);
+    expect(run.error, isNull);
+    expect(run.failed, 0);
+    expect(run.deferred, 3);
+    expect(dl.calls, hasLength(1), reason: 'the others were not asked for');
+    expect(ix.localFailed('s'), isEmpty);
   });
 
   test('an answer that cannot cross is the run\'s error, not a wait without end', () async {

@@ -258,4 +258,117 @@ void main() {
     expect(mtimesAgree(-3600 * 1000 + 1500, o), isTrue);
     expect(mtimesAgree(3600 * 1000 + 2000, o), isFalse);
   });
+
+  group('giving up', () {
+    LocalFile failedRow(String path, {required int tries, String? as, String state = LocalState.failed}) => LocalFile(
+        server: 's', path: path, localPath: '/dl/media/s$path', state: state,
+        origin: LocalOrigin.mirror, size: 1000, mtime: t0, hash: 'h$path', tries: tries, failedAs: as);
+
+    test('a fetch that failed three runs as the file the server still has is passed over', () {
+      final a = rt('/m/a');
+      expect(a.version, '$t0:1000');
+      Plan p(LocalFile row, {PlanOptions o = const PlanOptions(), RemoteTrack? r}) =>
+          run(remote: [r ?? a], local: [row], options: o);
+      expect(p(failedRow('/m/a', tries: 2, as: a.version)).downloads.single.path, '/m/a');
+      final given = p(failedRow('/m/a', tries: 3, as: a.version));
+      expect(given.downloads, isEmpty);
+      expect(given.givenUp, ['/m/a']);
+      expect(given.unchanged, 0);
+      expect(given.trashes, isEmpty, reason: 'still wanted: its row stays, and says why');
+      // Another file under its name by now.
+      expect(p(failedRow('/m/a', tries: 3, as: '1:1')).downloads, hasLength(1));
+      expect(p(failedRow('/m/a', tries: 9, as: a.version), r: rt('/m/a', size: 1001)).downloads, hasLength(1));
+      // Asked for by hand: planned, and named as one that had been given
+      // up on — the run lets it start over.
+      final byHand = p(failedRow('/m/a', tries: 3, as: a.version), o: const PlanOptions(retryGivenUp: true));
+      expect(byHand.downloads, hasLength(1));
+      expect(byHand.retried, ['/m/a']);
+      expect(byHand.givenUp, isEmpty);
+      // One that was not given up on is nobody's second try.
+      expect(p(failedRow('/m/a', tries: 2, as: a.version), o: const PlanOptions(retryGivenUp: true)).retried,
+          isEmpty);
+      expect(given.retried, isEmpty);
+      // Never given up on at all.
+      final never = p(failedRow('/m/a', tries: 99, as: a.version), o: const PlanOptions(giveUpAfter: 0));
+      expect(never.downloads, hasLength(1));
+      expect(never.retried, isEmpty);
+    });
+
+    test('a replace that keeps failing is passed over too; the copy there is not touched', () {
+      final newer = rt('/m/a', modified: t0 + 60000);
+      final copy = failedRow('/m/a', tries: 3, as: newer.version, state: LocalState.ok);
+      final p = run(remote: [newer], local: [copy]);
+      expect(p.replaces, isEmpty);
+      expect(p.givenUp, ['/m/a']);
+      expect(p.trashes, isEmpty);
+      expect(run(remote: [newer], local: [failedRow('/m/a', tries: 1, as: newer.version, state: LocalState.ok)])
+          .replaces, hasLength(1));
+      // By hand it is a replace again, and named.
+      final byHand = run(remote: [newer], local: [copy], options: const PlanOptions(retryGivenUp: true));
+      expect(byHand.replaces, hasLength(1));
+      expect(byHand.retried, ['/m/a']);
+    });
+  });
+
+  group('what a device makes of a rule', () {
+    // An iPhone, say: no Ogg, no Opus; MP3 192 stands in.
+    const phone = DeviceProfile(unplayable: {'ogg', 'opus', 'wma'}, standIn: 'mp3-192');
+    RemoteTrack track(String path, {int? kbps, double seconds = 200}) => RemoteTrack(
+        id: 1,
+        path: path,
+        size: kbps == null ? null : (kbps * 1000 / 8 * seconds).round(),
+        duration: kbps == null ? null : seconds);
+
+    test('a rule for the originals keeps what the player plays, and a stand-in for what it cannot', () {
+      expect(resolveQuality(track('/m/a.flac'), Quality.original, phone), Quality.original);
+      expect(resolveQuality(track('/m/a.mp3'), Quality.original, phone), Quality.original);
+      expect(resolveQuality(track('/m/a.opus'), Quality.original, phone), 'mp3-192');
+      expect(resolveQuality(track('/m/a.OGG'), Quality.original, phone), 'mp3-192');
+      expect(resolveQuality(track('/m/no extension'), Quality.original, phone), Quality.original);
+      // Nothing to stand in (the server cannot transcode): as it is.
+      expect(resolveQuality(track('/m/a.opus'), Quality.original,
+          const DeviceProfile(unplayable: {'opus'})), Quality.original);
+      // No player to convert for.
+      expect(resolveQuality(track('/m/a.opus'), Quality.original, DeviceProfile.any),
+          Quality.original);
+    });
+
+    test('a rule for a tier converts — but not what is already in its codec at no more than its bitrate', () {
+      const tier = 'mp3-192';
+      expect(resolveQuality(track('/m/a.flac', kbps: 900), tier, phone), tier);
+      expect(resolveQuality(track('/m/a.mp3', kbps: 128), tier, phone), Quality.original);
+      expect(resolveQuality(track('/m/a.mp3', kbps: 192), tier, phone), Quality.original);
+      expect(resolveQuality(track('/m/a.mp3', kbps: 193), tier, phone), tier);
+      expect(resolveQuality(track('/m/a.mp3', kbps: 320), tier, phone), tier);
+      // Its bitrate is not known: converted, as everything was.
+      expect(resolveQuality(track('/m/a.mp3'), tier, phone), tier);
+      // Another codec at a low rate is still another codec.
+      expect(resolveQuality(track('/m/a.m4a', kbps: 96), tier, phone), tier);
+      expect(resolveQuality(track('/m/a.m4a', kbps: 96), 'aac-128', phone), Quality.original);
+      expect(resolveQuality(track('/m/a.m4a', kbps: 800), 'aac-128', phone), 'aac-128',
+          reason: 'a lossless .m4a is far over any tier');
+      // In the tier's codec and small, but the player cannot play it: the
+      // tier's conversion is asked for all the same.
+      expect(resolveQuality(track('/m/a.opus', kbps: 64), 'opus-96', DeviceProfile.any),
+          Quality.original);
+      expect(resolveQuality(track('/m/a.opus', kbps: 64), 'opus-96', phone), 'opus-96');
+      // Small and in the tier's codec, but under a name the server only
+      // serves through its transcoder: the conversion is what can come.
+      expect(resolveQuality(track('/m/.38 Special/a.mp3', kbps: 128), tier, phone), tier);
+      expect(resolveQuality(track('/m/A/._a.mp3', kbps: 128), tier, DeviceProfile.any), tier);
+      // A rule for the originals asks for it as it is all the same: the
+      // run records why that one cannot come.
+      expect(resolveQuality(track('/m/.38 Special/a.mp3', kbps: 128), Quality.original, phone),
+          Quality.original);
+    });
+
+    test('a path\'s extension, and a track\'s average bitrate', () {
+      expect(extensionOf('/m/A.B/01 Song.FLAC'), 'flac');
+      expect(extensionOf('/m/A.B/README'), '');
+      expect(extensionOf('/m/.hidden'), '');
+      expect(const RemoteTrack(id: 1, path: '/m/a', size: 4800000, duration: 200).kbps, 192);
+      expect(const RemoteTrack(id: 1, path: '/m/a', size: 4800000).kbps, isNull);
+      expect(const RemoteTrack(id: 1, path: '/m/a', size: 1, duration: 0).kbps, isNull);
+    });
+  });
 }

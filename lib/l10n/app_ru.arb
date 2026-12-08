@@ -360,6 +360,7 @@
   "libraryCopyStatus": "Последняя синхронизация {when} · файлов: {files} · {size}",
   "libraryCopySyncing": "Синхронизация… {done} из {total}",
   "libraryCopyPreparing": "Проверка сервера…",
+  "libraryCopyWaitingServer": "Ожидание конвертации некоторых файлов сервером",
   "libraryCopySyncNow": "Синхронизировать сейчас",
   "libraryCopyFailed": "Ошибок: {n}",
   "libraryCopyFailedTitle": "Файлы с ошибками",

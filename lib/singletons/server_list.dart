@@ -376,6 +376,7 @@ class ServerManager {
       final bool? prevAvail = server.transcodeAvailable;
       final String? prevCodec = server.transcodeDefaultCodec;
       final String? prevBitrate = server.transcodeDefaultBitrate;
+      final String prevTranscodeOptions = server.transcodeOptionsKey;
       final bool? prevDiscovery = server.discoveryAvailable;
       final bool? prevDiscoveryEnabled = server.discoveryEnabled;
       final bool? prevDiscoveryReady = server.discoveryReady;
@@ -459,6 +460,8 @@ class ServerManager {
           server.transcodeAvailable != prevAvail ||
           server.transcodeDefaultCodec != prevCodec ||
           server.transcodeDefaultBitrate != prevBitrate ||
+          // The library copy offers the rates the server takes.
+          server.transcodeOptionsKey != prevTranscodeOptions ||
           server.discoveryAvailable != prevDiscovery ||
           server.discoveryEnabled != prevDiscoveryEnabled ||
           server.discoveryReady != prevDiscoveryReady ||
@@ -923,6 +926,11 @@ class ServerManager {
       server.transcodeAvailable = false;
       server.transcodeDefaultCodec = null;
       server.transcodeDefaultBitrate = null;
+      // What it takes when it can — its rates, bulk work — stays as last
+      // heard. A server says `false` while its ffmpeg is still starting,
+      // and for a while after a failed set-up: taken for "takes only the
+      // old rates", that one answer would re-key a copy kept at a newer
+      // rate down to an older one, for good ([MirrorManager.sync]).
       return;
     }
     server.transcodeAvailable = true;
@@ -933,6 +941,22 @@ class ServerManager {
     final bitrate = transcodeInfo['defaultBitrate'];
     server.transcodeDefaultCodec = codec is String ? codec : null;
     server.transcodeDefaultBitrate = bitrate is String ? bitrate : null;
+    // What each codec takes, and bulk work (mStream 6.33+; absent before).
+    final codecs = transcodeInfo['codecs'];
+    final rates = <String, List<String>>{
+      if (codecs is Map)
+        for (final e in codecs.entries)
+          if (e.key is String && e.value is Map && e.value['bitrates'] is List)
+            e.key as String: [
+              for (final b in e.value['bitrates'] as List)
+                if (b is String) b
+            ]
+    };
+    // Nothing readable in it is nothing said.
+    server.transcodeBitrates = rates.isEmpty ? null : rates;
+    final bulk = transcodeInfo['bulk'];
+    final slots = bulk is Map ? bulk['concurrency'] : null;
+    server.transcodeBulk = slots is int && slots >= 1 ? slots : null;
   }
 
   /// `GET /api/v1/playlist/getall` — the playlist names ping used to carry.
@@ -2951,6 +2975,8 @@ class ServerManager {
     server.transcodeAvailable = false;
     server.transcodeDefaultCodec = null;
     server.transcodeDefaultBitrate = null;
+    server.transcodeBitrates = null;
+    server.transcodeBulk = null;
     server.discoveryAvailable = false;
     server.discoveryP2pAvailable = false;
     server.federationDiscoveryAvailable = false;

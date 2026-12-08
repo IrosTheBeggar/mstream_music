@@ -8,6 +8,8 @@ import 'package:library_mirror/library_mirror.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'audio_fixtures.dart';
+
 /// A tiny mStream: one library with two files, no art, empty lists.
 class FakeMStream {
   final Map<String, List<int>> files = {
@@ -19,8 +21,28 @@ class FakeMStream {
   int mediaCalls = 0;
   final List<Map<String, String>> transcodeCalls = [];
 
+  /// The bulk transcodes this server runs at once; null for one from before
+  /// it knew of them (no `/api/` block for it).
+  int? bulk;
+
+  /// The server has no working ffmpeg: its `/api/` says so, and its
+  /// /transcode answers 500.
+  bool noFfmpeg = false;
+
   Future<http.Response> handle(http.Request r) async {
     final path = Uri.decodeComponent(r.url.path);
+    if (path == '/api/' && noFfmpeg) {
+      return http.Response(jsonEncode({'features': {'transcode': false}}), 200);
+    }
+    if (path == '/api/' && bulk != null) {
+      return http.Response(
+          jsonEncode({
+            'features': {
+              'transcode': {'bulk': {'concurrency': bulk}}
+            }
+          }),
+          200);
+    }
     if (path.endsWith('/sync/manifest')) {
       manifestCalls++;
       if (r.headers['If-None-Match'] == '"$revision"') {
@@ -49,10 +71,14 @@ class FakeMStream {
     }
     if (path.startsWith('/transcode/')) {
       transcodeCalls.add(r.url.queryParameters);
+      if (noFfmpeg) return http.Response('{"error":"transcoding disabled"}', 500);
       final bytes = files[path.substring('/transcode'.length)];
       return bytes == null
           ? http.Response('nope', 404)
-          : http.Response.bytes([...utf8.encode('t:'), ...bytes], 200);
+          // A real MP3 stream, as /transcode makes: the copy is read to
+          // see that all of it came.
+          : http.Response.bytes(
+              mp3(ms: 3000, payload: [...utf8.encode('t:'), ...bytes]), 200);
     }
     if (path.startsWith('/media/')) {
       mediaCalls++;
@@ -142,7 +168,7 @@ void main() {
     expect(srv.mediaCalls, 0);
     expect(srv.transcodeCalls, hasLength(2));
     expect(srv.transcodeCalls.first, {'codec': 'mp3', 'bitrate': '128k'});
-    expect(File(ogg).readAsStringSync(), 't:abc');
+    expect(carries(File(ogg).readAsBytesSync(), 't:abc'), isTrue);
     expect(Directory(p.join(tmp.path, 'media')).existsSync(), isFalse);
 
     out.clear();
@@ -154,10 +180,52 @@ void main() {
     expect(out.toString(), contains('2 trashed'));
     expect(File(ogg).existsSync(), isFalse);
 
+    // A server that takes bulk transcodes is asked for them as such. (At
+    // another tier: the one just dropped would come back out of the trash.)
+    srv
+      ..bulk = 2
+      ..transcodeCalls.clear();
+    expect(await runCli([...base, '--keep', 'library:music', '--quality', 'mp3-192'],
+        client: client, out: out, err: err), CliExit.ok, reason: err.toString());
+    expect(srv.transcodeCalls, hasLength(2));
+    expect(srv.transcodeCalls.first, {'codec': 'mp3', 'bitrate': '192k', 'bulk': '1'});
+
     // A quality that is not a tier is refused before anything runs.
     expect(await runCli([...base, '--keep', 'library:music', '--quality', 'flac'],
         client: client, out: out, err: err), CliExit.fatal);
     expect(err.toString(), contains('a quality is original or <codec>-<kbps>'));
+  });
+
+  test('a server with no ffmpeg is not asked for transcodes: they wait, and the run says so', () async {
+    final tmp = Directory.systemTemp.createTempSync('cli_noffmpeg_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final srv = FakeMStream()..noFfmpeg = true;
+    final client = MockClient(srv.handle);
+    final base = ['--server', 'http://h:3000', '--dest', tmp.path, '--name', 's', '--quiet'];
+    final out = StringBuffer();
+    final err = StringBuffer();
+
+    // Run after run: nothing is asked of a transcoder that is not there,
+    // so nothing fails, and nothing is given up on before it is.
+    for (var i = 0; i < 5; i++) {
+      out.clear();
+      expect(
+          await runCli([...base, if (i == 0) ...['--keep', 'library:music', '--quality', 'mp3-128']],
+              client: client, out: out, err: err),
+          CliExit.partial,
+          reason: 'the copy is not whole yet: ${err.toString()}');
+      expect(out.toString(), contains('0 failed'));
+      expect(out.toString(), contains('2 left for later'));
+    }
+    expect(srv.transcodeCalls, isEmpty);
+
+    // ffmpeg is installed: the next plain run brings them.
+    srv.noFfmpeg = false;
+    out.clear();
+    expect(await runCli(base, client: client, out: out, err: err), CliExit.ok, reason: err.toString());
+    expect(out.toString(), contains('2 new'));
+    expect(out.toString(), isNot(contains('left for later')));
+    expect(srv.transcodeCalls, hasLength(2));
   });
 
   test('the password and the token can come from the environment instead of the arguments', () async {

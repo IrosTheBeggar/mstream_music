@@ -1298,6 +1298,9 @@ class AppLocalizationsJa extends AppLocalizations {
   String get libraryCopyPreparing => 'サーバーを確認しています…';
 
   @override
+  String get libraryCopyWaitingServer => 'サーバーによる一部ファイルの変換を待機中';
+
+  @override
   String get libraryCopySyncNow => '今すぐ同期';
 
   @override

@@ -61,6 +61,18 @@ class DownloadManager {
     // single stream, so the old flutter_downloader background-isolate /
     // SendPort plumbing is no longer needed.
     _updatesSub = FileDownloader().updates.listen(_onUpdate);
+    // The downloader's patience with a silent server, raised so a server's
+    // "no room to transcode now" can arrive (see
+    // MirrorManager.kBulkRequestTimeout). First of all: iOS reads it when
+    // its session is made, which the first call below does.
+    try {
+      await FileDownloader().configure(globalConfig: (
+        Config.requestTimeout,
+        MirrorManager.kBulkRequestTimeout
+      ));
+    } catch (e) {
+      appLog('[dl] setting the request timeout failed: $e');
+    }
     // Fold the pre-A8 auto-download ledger into the index before the first
     // sweep's completion enforces the cap.
     await AutoDownloadLedger().load();

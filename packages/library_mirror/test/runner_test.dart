@@ -6,22 +6,29 @@ import 'package:library_mirror/library_mirror.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'audio_fixtures.dart';
+
 /// A server library: data path → (bytes, mtime ms). The revision is whatever
 /// the test says it is, like the real one it only has to change when the
 /// library does.
 class FakeServer {
   final Map<String, (List<int>, int)> files = {};
   final Map<String, ({String? album, String? artist})> tags = {};
+
+  /// The length the manifest gives a track, in seconds; none by default,
+  /// as for a file the scanner read no length from.
+  final Map<String, double> durations = {};
   String revision = 'r1';
   bool scanning = false;
   int nextId = 1;
   final Map<String, int> ids = {};
 
   void put(String path, String body,
-      {int mtime = 1700000000000, String? album, String? artist}) {
+      {int mtime = 1700000000000, String? album, String? artist, double? duration}) {
     files[path] = (utf8.encode(body), mtime);
     ids.putIfAbsent(path, () => nextId++);
     if (album != null || artist != null) tags[path] = (album: album, artist: artist);
+    if (duration != null) durations[path] = duration;
   }
 
   RemoteTrack entry(String path) {
@@ -30,7 +37,7 @@ class FakeServer {
     return RemoteTrack(
         id: ids[path]!, path: path, size: bytes.length, modified: mtime,
         hash: md5.convert(bytes).toString(), hashV: 2, title: p.basename(path),
-        album: t?.album, artist: t?.artist);
+        album: t?.album, artist: t?.artist, duration: durations[path]);
   }
 }
 
@@ -51,12 +58,10 @@ class FakeManifest implements ManifestClient {
   }
 }
 
-/// What an Ogg file ends with: a page header ('OggS', version 0) flagged
-/// end-of-stream.
-const List<int> oggEnd = [0x4f, 0x67, 0x67, 0x53, 0x00, 0x04];
-
-/// [body] as the fake's Opus transcode holds it: with the Ogg ending.
-String ended(String body) => '$body${String.fromCharCodes(oggEnd)}';
+/// Whether [f] is the fake's transcode of a file whose bytes are [body],
+/// at [tier]: a real stream of the tier's codec that carries both.
+bool isTranscode(File f, String tier, String body) =>
+    carries(f.readAsBytesSync(), '$tier:$body');
 
 class FakeDownloader implements Downloader {
   final FakeServer server;
@@ -65,7 +70,8 @@ class FakeDownloader implements Downloader {
   final Set<String> failFor = {};
   final Set<String> corruptFor = {};
   final Set<String> emptyFor = {};
-  /// Paths whose Opus transcode stops short: no end-of-stream page.
+  /// Paths whose transcode stops short: the encoder died halfway, and the
+  /// response ended as if nothing had happened.
   final Set<String> truncatedFor = {};
   /// Runs first in every call; may throw.
   void Function(String path)? before;
@@ -83,18 +89,25 @@ class FakeDownloader implements Downloader {
     if (tier != null) tiers[path] = tier;
     if (failFor.contains(path)) throw const SocketException('boom');
     final (bytes, _) = server.files[path]!;
-    // A transcode is other bytes of another length: the tier's name in front
-    // — and, in an Ogg container, the stream's ending behind.
-    final out = tier == null
-        ? bytes
-        : emptyFor.contains(path)
-            ? <int>[]
-            : [
-                ...utf8.encode('${tier.id}:'),
-                ...bytes,
-                if (tier.extension == 'ogg' && !truncatedFor.contains(path))
-                  ...oggEnd,
-              ];
+    // A transcode is other bytes of another length: a real stream of the
+    // tier's codec, as long as the manifest says the track is (3 s when it
+    // does not say), carrying the tier's name and the source's bytes.
+    final List<int> out;
+    if (tier == null) {
+      out = bytes;
+    } else if (emptyFor.contains(path)) {
+      out = <int>[];
+    } else {
+      final ms = ((server.durations[path] ?? 3) * 1000).round();
+      final mark = '${tier.id}:${utf8.decode(bytes)}';
+      final whole = transcodeOf(tier.codec, ms: ms, mark: mark);
+      out = !truncatedFor.contains(path)
+          ? whole
+          : tier.codec == 'opus'
+              // Cut at a page's edge: every page whole, the end mark gone.
+              ? oggOpus(ms: ms, payload: utf8.encode(mark), eos: false)
+              : whole.sublist(0, whole.length ~/ 2);
+    }
     final body = corruptFor.contains(path) ? [...out, 0] : out;
     final dest = File(destination);
     final have = await dest.exists() ? await dest.length() : 0;
@@ -391,11 +404,30 @@ void main() {
   test('cancellation stops between files', () async {
     var stop = false;
     final run = await runner().run(cfg, isCancelled: () => stop, onProgress: (pr) {
-      if (pr.phase == 'transfer') stop = true;
+      if (pr.phase == 'transfer' && pr.done > 0) stop = true;
     });
     expect(run.error, isNull);
     expect(run.downloaded, lessThan(3));
     expect(run.downloaded, greaterThan(0));
+  });
+
+  test('the transfers are announced before the first file is asked for', () async {
+    // What a screen has to go on while the first file is on its way — a
+    // large one, or a transcode waiting on a busy server.
+    final seen = <String>[];
+    String? atFirstCall;
+    dl.before = (_) => atFirstCall ??= seen.join(', ');
+    final run = await runner().run(cfg,
+        onProgress: (pr) => seen.add('${pr.phase} ${pr.done}/${pr.total}'));
+    expect(run.downloaded, 3);
+    expect(atFirstCall, 'manifest 0/0, transfer 0/3');
+    expect(seen.last, 'done 3/3');
+
+    // A run with nothing to fetch says nothing of transfers.
+    seen.clear();
+    await runner().run(cfg,
+        onProgress: (pr) => seen.add('${pr.phase} ${pr.done}/${pr.total}'));
+    expect(seen, ['manifest 0/0', 'done 0/0']);
   });
 
   test('preflight refuses a run that will not fit', () async {
@@ -499,12 +531,12 @@ void main() {
     expect(run.downloaded, 2);
     expect(dl.tiers, {'/music/A/1.mp3': const Tier('opus', 96), '/music/A/2.mp3': const Tier('opus', 96)});
     final ogg = p.join(tmp.path, 'media-transcoded', tier, 's', 'music', 'A', '1.ogg');
-    expect(File(ogg).readAsStringSync(), ended('opus-96:one'));
+    expect(isTranscode(File(ogg), tier, 'one'), isTrue);
     expect(File(local('/music/A/1.mp3')).existsSync(), isFalse, reason: 'no original was asked for');
-    expect(run.bytes, 2 * ended('opus-96:one').length);
+    expect(run.bytes, 2 * File(ogg).lengthSync());
     final row = ix.localFile('s', '/music/A/1.mp3', quality: tier)!;
     expect(row.state, LocalState.ok);
-    expect(row.size, ended('opus-96:one').length);
+    expect(row.size, File(ogg).lengthSync());
     expect(row.hash, md5.convert(utf8.encode('one')).toString(), reason: 'the source it was made from');
     expect(p.equals(row.localPath, ogg), isTrue);
     expect(ix.localFile('s', '/music/A/1.mp3'), isNull);
@@ -534,9 +566,9 @@ void main() {
     srv.revision = 'r2';
     run = await runner().run(cfg);
     expect(run.replaced, 1);
-    expect(File(ogg).readAsStringSync(), ended('opus-96:uno'));
-    expect(File(p.join(cfg.trashRoot, '2026-09-12', tier, 'music', 'A', '1.ogg')).readAsStringSync(),
-        ended('opus-96:one'));
+    expect(isTranscode(File(ogg), tier, 'uno'), isTrue);
+    expect(isTranscode(File(p.join(cfg.trashRoot, '2026-09-12', tier, 'music', 'A', '1.ogg')), tier, 'one'),
+        isTrue);
 
     // An original rule for the same album fetches the originals beside the transcodes.
     ix.addSubscription(const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha'));
@@ -556,13 +588,13 @@ void main() {
     expect(run.failed, 1);
     expect(run.replaced, 1, reason: 'the original copy of the same file');
     expect(ix.localFile('s', '/music/A/2.mp3', quality: tier)!.state, LocalState.ok);
-    expect(File(ogg2).readAsStringSync(), ended('opus-96:two'));
+    expect(isTranscode(File(ogg2), tier, 'two'), isTrue);
     dl.emptyFor.clear();
     run = await runner().run(cfg);
     expect(run.failed, 0);
     expect(run.replaced, 1);
     expect(ix.localFile('s', '/music/A/2.mp3', quality: tier)!.state, LocalState.ok);
-    expect(File(ogg2).readAsStringSync(), ended('opus-96:dos'));
+    expect(isTranscode(File(ogg2), tier, 'dos'), isTrue);
 
     // A transcode that never reached the end of its stream (the server's
     // encoder died; the response still ended cleanly) is not taken for one.
@@ -571,11 +603,11 @@ void main() {
     dl.truncatedFor.add('/music/A/2.mp3');
     run = await runner().run(cfg);
     expect(run.failed, 1);
-    expect(File(ogg2).readAsStringSync(), ended('opus-96:dos'));
+    expect(isTranscode(File(ogg2), tier, 'dos'), isTrue);
     dl.truncatedFor.clear();
     run = await runner().run(cfg);
     expect(run.failed, 0);
-    expect(File(ogg2).readAsStringSync(), ended('opus-96:tres'));
+    expect(isTranscode(File(ogg2), tier, 'tres'), isTrue);
 
     // Dropping the tier rule trashes the transcodes and nothing else.
     ix.removeSubscription(rule);
@@ -741,7 +773,7 @@ void main() {
     run = await runner().run(cfg);
     expect(run.downloaded, 1);
     expect(run.trashed, 1);
-    expect(File(copy('1.mp3')).readAsStringSync(), 'mp3-192:one');
+    expect(isTranscode(File(copy('1.mp3')), tier, 'one'), isTrue);
     expect(File(local('/music/A/1.mp3')).existsSync(), isFalse);
     expect(ix.localFile('s', '/music/A/1.mp3'), isNull);
     expect(read('/music/A/2.mp3'), 'two');
@@ -953,10 +985,19 @@ void main() {
     expect(File(p.join(cfg.trashRoot, '2026-09-12', 'music', 'A', '2.mp3')).readAsStringSync(), 'two');
     expect(ix.localFile('s', '/music/A/2.mp3'), isNull);
     expect(ix.localFile('s', '/music/A/2?.mp3')!.state, LocalState.failed);
-    run = await runner(nameProblem: fat).run(cfg);
+    // The first of the two has now been refused three runs in a row: it is
+    // not asked about again — and still listed, with its reason.
+    final asked = <String>[];
+    run = await runner(nameProblem: (root, name) {
+      asked.add(name);
+      return fat(root, name);
+    }).run(cfg);
     expect(run.error, isNull);
-    expect(run.failed, 2);
+    expect(run.failed, 1);
+    expect(asked, ['music/A/2?.mp3']);
     expect(dl.calls, isEmpty);
+    expect(ix.localFailed('s').map((f) => f.path),
+        ['/music/A/2?.mp3', '/music/A/Who Made Who?.mp3']);
   });
 
   test('replacing a file that is alone in its folder works the first time', () async {
@@ -1045,16 +1086,542 @@ void main() {
     expect(run.downloaded, 1);
   });
 
-  test('oggStreamEnded: the last page says whether the stream finished', () async {
-    final f = File(p.join(tmp.path, 'x.ogg'));
-    f.writeAsBytesSync([...List.filled(200000, 7), ...oggEnd, 1, 2, 3]);
-    expect(await oggStreamEnded(f), isTrue);
-    f.writeAsBytesSync([...oggEnd, ...List.filled(5000, 7), 0x4f, 0x67, 0x67, 0x53, 0x00, 0x00, 9]);
-    expect(await oggStreamEnded(f), isFalse, reason: 'the LAST page decides');
-    f.writeAsBytesSync([1, 2, 3]);
-    expect(await oggStreamEnded(f), isFalse);
-    f.writeAsBytesSync([]);
-    expect(await oggStreamEnded(f), isFalse);
+  // ── what the device can play, and whether a transcode is whole ─────────
+
+  test('a file the player cannot decode is kept as its stand-in, and only as that', () async {
+    srv
+      ..put('/music/A/4.opus', 'four')
+      ..put('/music/B/5.ogg', 'five');
+    const standIn = 'mp3-192';
+    String copy(String rel) => p.join(tmp.path, 'media-transcoded', standIn, 's', 'music', rel);
+    final phone = MirrorConfig.under(tmp.path, 's',
+        device: const DeviceProfile(unplayable: {'ogg', 'opus'}, standIn: standIn));
+
+    var run = await runner().run(phone);
+    expect(run.error, isNull);
+    expect(run.downloaded, 5);
+    expect(read('/music/A/1.mp3'), 'one');
+    expect(dl.tiers, {'/music/A/4.opus': const Tier('mp3', 192), '/music/B/5.ogg': const Tier('mp3', 192)},
+        reason: 'only what cannot be played is converted');
+    expect(isTranscode(File(copy('A/4.mp3')), standIn, 'four'), isTrue);
+    expect(isTranscode(File(copy('B/5.mp3')), standIn, 'five'), isTrue);
+    expect(File(local('/music/A/4.opus')).existsSync(), isFalse, reason: 'no copy that cannot play');
+    expect(ix.localFile('s', '/music/A/4.opus'), isNull);
+    expect(ix.localFile('s', '/music/A/4.opus', quality: standIn)!.state, LocalState.ok);
+    expect(ix.qualities('s'), [standIn]);
+
+    // Nothing to do the next time.
+    dl.calls.clear();
+    run = await runner().run(phone);
+    expect(run.unchanged, 5);
+    expect(dl.calls, isEmpty);
+
+    // A device that plays everything: the originals come, and each stand-in
+    // is only let go once its original is here.
+    dl.failFor.add('/music/B/5.ogg');
+    run = await runner().run(cfg);
+    expect(run.downloaded, 1);
+    expect(run.failed, 1);
+    expect(read('/music/A/4.opus'), 'four');
+    expect(File(copy('A/4.mp3')).existsSync(), isFalse);
+    expect(File(copy('B/5.mp3')).existsSync(), isTrue, reason: 'still the only copy of it');
+    dl.failFor.clear();
+    run = await runner().run(cfg);
+    expect(read('/music/B/5.ogg'), 'five');
+    expect(File(copy('B/5.mp3')).existsSync(), isFalse);
+    expect(ix.qualities('s'), isEmpty);
+
+    // And back on the phone: the originals it cannot play give way the
+    // same way — after their stand-ins, which come back out of the trash.
+    dl.calls.clear();
+    run = await runner().run(phone);
+    expect(run.error, isNull);
+    expect(dl.calls, isEmpty, reason: 'taken back from the trash, not fetched');
+    expect(File(local('/music/A/4.opus')).existsSync(), isFalse);
+    expect(isTranscode(File(copy('A/4.mp3')), standIn, 'four'), isTrue);
+    expect(read('/music/A/1.mp3'), 'one');
+  });
+
+  test('under a tier, a file already in its codec at no more than its bitrate is kept as it is', () async {
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    srv.files.clear();
+    // 16 bytes over a hundredth of a second is 12.8 kbit/s; over a
+    // ten-thousandth, 1,280.
+    srv
+      ..put('/music/A/small.mp3', 'a small mp3 file', album: 'Alpha', duration: 0.01)
+      ..put('/music/A/large.mp3', 'a large mp3 file', album: 'Alpha', duration: 0.0001)
+      ..put('/music/A/other.flac', 'another codec  .', album: 'Alpha', duration: 0.01)
+      ..put('/music/A/unknown.mp3', 'no length known.', album: 'Alpha');
+    const tier = 'mp3-128';
+    ix.addSubscription(
+        const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha', quality: tier));
+    String copy(String name) => p.join(tmp.path, 'media-transcoded', tier, 's', 'music', 'A', name);
+
+    var run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.downloaded, 4);
+    expect(dl.tiers.keys, unorderedEquals(['/music/A/large.mp3', '/music/A/other.flac', '/music/A/unknown.mp3']));
+    expect(read('/music/A/small.mp3'), 'a small mp3 file', reason: 'the server\'s own bytes');
+    expect(File(copy('small.mp3')).existsSync(), isFalse);
+    expect(isTranscode(File(copy('large.mp3')), tier, 'a large mp3 file'), isTrue);
+    expect(isTranscode(File(copy('other.mp3')), tier, 'another codec  .'), isTrue);
+    expect(File(local('/music/A/large.mp3')).existsSync(), isFalse);
+
+    dl.calls.clear();
+    run = await runner().run(cfg);
+    expect(run.unchanged, 4);
+    expect(dl.calls, isEmpty);
+  });
+
+  test('a transcode that stops short is not kept: an MP3 and an AAC stream by their length', () async {
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    srv.files.clear();
+    srv
+      ..put('/music/A/1.flac', 'one', album: 'Alpha', duration: 200)
+      ..put('/music/A/2.flac', 'two', album: 'Alpha', duration: 200);
+    for (final tier in ['mp3-128', 'aac-128']) {
+      final rule = ix.addSubscription(
+          Subscription(server: 's', kind: RuleKind.album, key: 'Alpha', quality: tier));
+      final ext = Tier.parse(tier)!.extension;
+      String copy(String name) => p.join(tmp.path, 'media-transcoded', tier, 's', 'music', 'A', '$name.$ext');
+      // The server's encoder dies halfway through the second; its response
+      // ends as if it had finished.
+      dl.truncatedFor.add('/music/A/2.flac');
+      var run = await runner().run(cfg);
+      expect(run.error, isNull);
+      expect(run.downloaded, 1);
+      expect(run.failed, 1, reason: tier);
+      expect(File(copy('2')).existsSync(), isFalse);
+      final failed = ix.localFailed('s').single;
+      expect(failed.path, '/music/A/2.flac');
+      expect(failed.error, contains('incomplete transcode: 1:39.9 long, where the track is 3:20.0'));
+      expect(isTranscode(File(copy('1')), tier, 'one'), isTrue);
+
+      // Whole the next time: kept.
+      dl.truncatedFor.clear();
+      run = await runner().run(cfg);
+      expect(run.failed, 0);
+      expect(run.downloaded, 1);
+      expect(isTranscode(File(copy('2')), tier, 'two'), isTrue);
+      expect(ix.localFailed('s'), isEmpty);
+      ix.removeSubscription(rule);
+      await runner().run(cfg);
+    }
+  });
+
+  test('a transcode is held to the manifest only where that can catch a cut', () async {
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    srv.files.clear();
+    // The fake's transcodes are as long as its server says the track is —
+    // ten seconds here — while the manifest the run reads says one: nine
+    // seconds longer than said, far past what a tolerance either way
+    // would let through.
+    srv
+      ..put('/music/A/longer.flac', 'longer than said', album: 'Alpha', duration: 10)
+      ..put('/music/A/unknown.flac', 'no length at all', album: 'Alpha');
+    ix.addSubscription(
+        const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha', quality: 'mp3-128'));
+    final manifest2 = _LengthManifest(srv, {'/music/A/longer.flac': 1.0});
+    final run = await MirrorRunner(index: ix, manifest: manifest2, downloader: dl, now: () => clock).run(cfg);
+    expect(run.error, isNull);
+    expect(run.failed, 0);
+    expect(run.downloaded, 2, reason: 'longer than the manifest says is no cut; no length is nothing to hold it to');
+
+    // What is no MP3 at all is refused whatever the manifest knows.
+    srv.put('/music/A/unknown.flac', 'changed', mtime: 1700000002000, album: 'Alpha');
+    srv.revision = 'r2';
+    final junk = _JunkTranscodes(srv);
+    final bad = await MirrorRunner(index: ix, manifest: manifest2, downloader: junk, now: () => clock).run(cfg);
+    expect(bad.failed, 1);
+    expect(ix.localFile('s', '/music/A/unknown.flac', quality: 'mp3-128')!.state, LocalState.ok,
+        reason: 'the transcode it was to replace is still the copy');
+  });
+
+  // ── files that keep failing, files the server will not serve, a busy server ──
+
+  test('a file that fails three runs in a row is passed over until it changes, or is asked for by hand', () async {
+    const bad = '/music/A/2.mp3';
+    dl.corruptFor.add(bad);
+    for (var i = 1; i <= 3; i++) {
+      dl.calls.clear();
+      final run = await runner().run(cfg);
+      expect(run.failed, 1, reason: 'run $i');
+      expect(dl.calls, contains(bad), reason: 'run $i still asks for it');
+      expect(ix.localFile('s', bad)!.tries, i);
+    }
+    // The fourth run does not spend the transfer again. The file is still
+    // listed as failed, with why.
+    dl.calls.clear();
+    var run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.failed, 0);
+    expect(dl.calls, isEmpty);
+    expect(ix.localFile('s', bad)!.state, LocalState.failed);
+    expect(ix.localFailed('s').single.error, contains('size mismatch'));
+
+    // A run the user asks for tries it once more; failing again, its count
+    // starts over.
+    final byHand = MirrorConfig.under(tmp.path, 's', concurrency: 2, pageSize: 2, retryGivenUp: true);
+    run = await runner().run(byHand);
+    expect(dl.calls, [bad]);
+    expect(run.failed, 1);
+    expect(ix.localFile('s', bad)!.tries, 1);
+    for (var i = 2; i <= 3; i++) {
+      await runner().run(cfg);
+    }
+    dl.calls.clear();
+    await runner().run(cfg);
+    expect(dl.calls, isEmpty, reason: 'given up on again');
+
+    // The server's file changes: it is another file, and gets its tries.
+    srv.put(bad, 'two, mended', mtime: 1700000007000);
+    srv.revision = 'r2';
+    run = await runner().run(cfg);
+    expect(dl.calls, [bad]);
+    expect(run.failed, 1, reason: 'the fake still corrupts it');
+    expect(ix.localFile('s', bad)!.tries, 1);
+    dl.corruptFor.clear();
+    run = await runner().run(cfg);
+    expect(run.downloaded, 1);
+    expect(read(bad), 'two, mended');
+    expect(ix.localFile('s', bad)!.tries, 0);
+    expect(ix.localFile('s', bad)!.failedAs, isNull);
+  });
+
+  test('a run asked to try again lets a given-up file start over even when it cannot fetch it', () async {
+    const bad = '/music/A/2.mp3';
+    dl.corruptFor.add(bad);
+    for (var i = 0; i < 3; i++) {
+      await runner().run(cfg);
+    }
+    dl.calls.clear();
+    await runner().run(cfg);
+    expect(dl.calls, isEmpty, reason: 'given up on');
+
+    // Asked for by hand while the transfers are held back (Wi-Fi only, off
+    // Wi-Fi): nothing is fetched — but the file is no longer given up on,
+    // whatever run comes next.
+    var run = await runner().run(
+        MirrorConfig.under(tmp.path, 's', concurrency: 2, pageSize: 2, transfers: false, retryGivenUp: true));
+    expect(run.pending, 1);
+    expect(dl.calls, isEmpty);
+    expect(ix.localFile('s', bad)!.tries, 0);
+    expect(ix.localFile('s', bad)!.state, LocalState.failed, reason: 'still listed, with why');
+
+    // The next run is nobody's own, and asks for it. It fails as before:
+    // one run against it, of three.
+    run = await runner().run(cfg);
+    expect(dl.calls, [bad]);
+    expect(run.failed, 1);
+    expect(ix.localFile('s', bad)!.tries, 1);
+    await runner().run(cfg);
+    await runner().run(cfg);
+    dl.calls.clear();
+    await runner().run(cfg);
+    expect(dl.calls, isEmpty, reason: 'given up on again after three');
+
+    // The same where the hold is the server's: a transcode it cannot make
+    // now is left for later, and asked for by the next run.
+    const flac = '/music/F/9.flac';
+    srv.put(flac, 'nine', duration: 200);
+    srv.revision = 'r2';
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.folder, key: '/music/F', quality: 'mp3-128'));
+    dl.truncatedFor.add(flac);
+    for (var i = 0; i < 3; i++) {
+      expect((await runner().run(cfg)).failed, 1, reason: 'its transcode stops short');
+    }
+    dl.calls.clear();
+    await runner().run(cfg);
+    expect(dl.calls, isEmpty, reason: 'the transcode is given up on');
+    run = await runner().run(
+        MirrorConfig.under(tmp.path, 's', concurrency: 2, pageSize: 2, transcodes: false, retryGivenUp: true));
+    expect(run.deferred, 1);
+    expect(dl.calls, isEmpty);
+    expect(ix.localFile('s', flac, quality: 'mp3-128')!.tries, 0);
+    dl.truncatedFor.clear();
+    run = await runner().run(cfg);
+    expect(dl.calls, [flac]);
+    expect(run.downloaded, 1);
+  });
+
+  test('a replace that never works is given up on too, and the copy that is there stays', () async {
+    await runner().run(cfg);
+    const path = '/music/B/3.mp3';
+    srv.put(path, 'three, again', mtime: 1700000009000);
+    srv.revision = 'r2';
+    dl.corruptFor.add(path);
+    for (var i = 1; i <= 3; i++) {
+      dl.calls.clear();
+      final run = await runner().run(cfg);
+      expect(run.failed, 1);
+      expect(dl.calls, [path]);
+    }
+    dl.calls.clear();
+    final run = await runner().run(cfg);
+    expect(dl.calls, isEmpty);
+    expect(run.failed, 0);
+    expect(read(path), 'three', reason: 'still the copy, still playable');
+    expect(ix.localFile('s', path)!.state, LocalState.ok);
+    expect(ix.localFailed('s'), isEmpty);
+  });
+
+  test('a run in which nothing came counts against no file, once', () async {
+    // Every fetch fails: the server's doing, not three bad files.
+    dl.failFor.addAll(srv.files.keys);
+    var run = await runner().run(cfg);
+    expect(run.failed, 3);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [0, 0, 0]);
+    // The same again: files that always fail look like this at every run,
+    // so the second such run counts.
+    run = await runner().run(cfg);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [1, 1, 1]);
+    // One comes: the others' failures are theirs.
+    dl.failFor.remove('/music/A/1.mp3');
+    run = await runner().run(cfg);
+    expect(run.downloaded, 1);
+    expect({for (final f in ix.localFilesAll('s')) f.path: f.tries},
+        {'/music/A/1.mp3': 0, '/music/A/2.mp3': 2, '/music/B/3.mp3': 2});
+    // A lone failure cannot tell a bad file from a bad server: it counts.
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.folder, key: '/music/B'));
+    run = await runner().run(cfg);
+    expect(ix.localFile('s', '/music/B/3.mp3')!.tries, 3);
+  });
+
+  test('a run that was stopped counts against no file and says nothing of the server', () async {
+    // Stopped with its fetches under way and none landed: that is the
+    // stop, not a server from which nothing comes.
+    var stop = false;
+    dl.before = (_) {
+      stop = true;
+      throw const SocketException('cancelled');
+    };
+    var run = await runner().run(cfg, isCancelled: () => stop);
+    expect(run.failed, 0);
+    expect(ix.meta('s', 'fault_run'), isNull);
+    // So the next run, in which nothing comes for real, is the first such
+    // run: let off.
+    stop = false;
+    dl.before = null;
+    dl.failFor.addAll(srv.files.keys);
+    run = await runner().run(cfg);
+    expect(run.failed, 3);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [0, 0, 0]);
+    expect(ix.meta('s', 'fault_run'), isNotNull);
+
+    // Nor does a stopped run count the failures it did see: the one after
+    // it counts them, as the second all-failed run in a row.
+    var seen = 0;
+    dl.before = (_) {
+      if (++seen == 2) stop = true;
+    };
+    run = await runner().run(cfg, isCancelled: () => stop);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [0, 0, 0]);
+    stop = false;
+    dl.before = null;
+    run = await runner().run(cfg);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [1, 1, 1]);
+  });
+
+  test('a run that asked the server for no file leaves the mark of an all-failed run as it was', () async {
+    dl.failFor.addAll(srv.files.keys);
+    var run = await runner().run(cfg);
+    expect(run.failed, 3);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [0, 0, 0], reason: 'let off, once');
+
+    // The server cannot be listed: a run with nothing to say of the files.
+    final dead = MirrorRunner(
+        index: ix, manifest: _DeadManifest(), downloader: dl, now: () => clock);
+    run = await dead.run(cfg);
+    expect(run.error, isNotNull);
+    // Nor has one whose transfers are held back (Wi-Fi only, off Wi-Fi).
+    run = await runner().run(MirrorConfig.under(tmp.path, 's', concurrency: 2, pageSize: 2, transfers: false));
+    expect(run.pending, 3);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [0, 0, 0]);
+
+    // Nothing comes again: the second such run in a row, and it counts.
+    // (Let off again, these files would never be given up on.)
+    run = await runner().run(cfg);
+    expect(ix.localFilesAll('s').map((f) => f.tries), [1, 1, 1]);
+  });
+
+  test('a run whose every transfer was left for a busy server leaves the mark too', () async {
+    // Two transcodes that fail at every run the server can make them in.
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    srv
+      ..put('/music/F/1.flac', 'one flac', duration: 200)
+      ..put('/music/F/2.flac', 'two flac', duration: 200);
+    srv.revision = 'r2';
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.folder, key: '/music/F', quality: 'mp3-128'));
+    dl.truncatedFor.addAll(['/music/F/1.flac', '/music/F/2.flac']);
+    Iterable<int> tries() => ix.localFilesAll('s').where((f) => f.quality == 'mp3-128').map((f) => f.tries);
+    final unable = MirrorConfig.under(tmp.path, 's', concurrency: 2, pageSize: 2, transcodes: false);
+
+    var run = await runner().run(cfg);
+    expect(run.failed, 2);
+    expect(tries(), [0, 0], reason: 'let off, once');
+    // Between the failing runs, ones in which the server cannot transcode
+    // at all: nothing asked, everything left for later. They say nothing
+    // of the server's files — the failing runs around them are in a row.
+    for (var i = 1; i <= 3; i++) {
+      run = await runner().run(unable);
+      expect(run.deferred, 2);
+      expect(ix.meta('s', 'fault_run'), isNotNull);
+      run = await runner().run(cfg);
+      expect(run.failed, 2);
+      expect(tries(), [i, i], reason: 'failing run ${i + 1} counts');
+    }
+  });
+
+  test('a quiet run off Wi-Fi, with nothing held back, clears the mark like any quiet run', () async {
+    dl.failFor.addAll(srv.files.keys);
+    for (var i = 0; i < 4; i++) {
+      await runner().run(cfg);
+    }
+    expect(ix.localFilesAll('s').map((f) => f.tries), [3, 3, 3], reason: 'given up on');
+    expect(ix.meta('s', 'fault_run'), isNotNull);
+    // Transfers are not allowed (Wi-Fi only, off Wi-Fi) — and there are
+    // none to hold back: a whole run in which nothing failed.
+    final run = await runner().run(
+        MirrorConfig.under(tmp.path, 's', concurrency: 2, pageSize: 2, transfers: false));
+    expect(run.error, isNull);
+    expect(run.pending, 0);
+    expect(ix.meta('s', 'fault_run'), isNull);
+  });
+
+  test('a run that went its course with nothing to fetch clears the mark of an all-failed run', () async {
+    // Three files fail at every run: let off once, then counted until they
+    // are given up on.
+    dl.failFor.addAll(srv.files.keys);
+    for (var i = 0; i < 4; i++) {
+      await runner().run(cfg);
+    }
+    expect(ix.localFilesAll('s').map((f) => f.tries), [3, 3, 3]);
+    expect(ix.meta('s', 'fault_run'), isNotNull);
+
+    // The runs after that have nothing to ask for. They are whole runs in
+    // which nothing failed: the outage, if it was one, is over.
+    dl.calls.clear();
+    final quiet = await runner().run(cfg);
+    expect(quiet.error, isNull);
+    expect(dl.calls, isEmpty);
+    expect(ix.meta('s', 'fault_run'), isNull);
+
+    // So the next run in which nothing comes — new files, much later — is
+    // the first of its kind again: the server's fault, counted against none.
+    srv
+      ..put('/music/C/7.mp3', 'seven')
+      ..put('/music/C/8.mp3', 'eight');
+    srv.revision = 'r2';
+    dl.failFor.addAll(srv.files.keys);
+    final outage = await runner().run(cfg);
+    expect(outage.failed, 2);
+    expect({for (final f in ix.localFilesAll('s')) f.path: f.tries},
+        containsPair('/music/C/7.mp3', 0));
+    expect(ix.localFile('s', '/music/C/8.mp3')!.tries, 0);
+  });
+
+  test('an original under a dot-folder is not asked for: the server lists it and serves a 404', () async {
+    srv
+      ..put('/music/.38 Special/Hold On.mp3', 'hold on')
+      ..put('/music/A/._1.mp3', 'a Mac\'s twin');
+    var run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.downloaded, 3);
+    expect(run.failed, 2);
+    expect(dl.calls, unorderedEquals(['/music/A/1.mp3', '/music/A/2.mp3', '/music/B/3.mp3']));
+    final failed = ix.localFailed('s');
+    expect(failed.map((f) => f.path), ['/music/.38 Special/Hold On.mp3', '/music/A/._1.mp3']);
+    expect(failed.first.error, contains('starts with a dot'));
+
+    // Kept at a tier it is the server's conversion, which reads the file
+    // itself — and comes. So does one the tier would otherwise keep as it
+    // is (an MP3 at a lower rate than the tier's: 7 bytes over a hundredth
+    // of a second is 5.6 kbit/s): its original cannot come.
+    srv.put('/music/.38 Special/Caught Up.mp3', 'caught!', duration: 0.01);
+    srv.revision = 'r2';
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    ix.addSubscription(
+        const Subscription(server: 's', kind: RuleKind.folder, key: '/music/.38 Special', quality: 'mp3-128'));
+    dl.calls.clear();
+    run = await runner().run(cfg);
+    expect(run.failed, 0);
+    expect(run.downloaded, 2);
+    expect(dl.tiers.keys, unorderedEquals(['/music/.38 Special/Hold On.mp3', '/music/.38 Special/Caught Up.mp3']));
+    String converted(String name) =>
+        p.join(tmp.path, 'media-transcoded', 'mp3-128', 's', 'music', '.38 Special', name);
+    expect(isTranscode(File(converted('Hold On.mp3')), 'mp3-128', 'hold on'), isTrue);
+    expect(isTranscode(File(converted('Caught Up.mp3')), 'mp3-128', 'caught!'), isTrue);
+    expect(ix.localFailed('s'), isEmpty);
+    // Nothing left to do, and nothing given up on, in the runs after it.
+    dl.calls.clear();
+    for (var i = 0; i < 4; i++) {
+      run = await runner().run(cfg);
+      expect(run.failed, 0);
+      expect(run.unchanged, 2);
+    }
+    expect(dl.calls, isEmpty);
+
+    expect(isHiddenPath('/music/A/1.mp3'), isFalse);
+    expect(isHiddenPath('/.library/A/1.mp3'), isFalse, reason: 'the library\'s own name is the route');
+    expect(isHiddenPath('/music/...And Justice for All/1.mp3'), isTrue);
+    expect(isHiddenPath('/music/A/.hidden'), isTrue);
+  });
+
+  test('a server with no room for a transcode: the rest of them wait, nothing failed, the originals go on', () async {
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.folder, key: '/music/A', quality: 'mp3-128'));
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.folder, key: '/music/B'));
+    final one = MirrorConfig.under(tmp.path, 's', concurrency: 1);
+    // The first transcode asked for is told the queue is full.
+    var busy = true;
+    dl.before = (path) {
+      if (busy && path.startsWith('/music/A')) throw const ServerBusy();
+    };
+    var run = await runner().run(one);
+    expect(run.error, isNull);
+    expect(run.failed, 0);
+    expect(run.deferred, 2, reason: 'the one that was refused and the one behind it');
+    expect(dl.calls.where((c) => c.startsWith('/music/A')), hasLength(1),
+        reason: 'a server that said it had no room is not asked again in that run');
+    expect(run.downloaded, 1, reason: 'the original');
+    expect(read('/music/B/3.mp3'), 'three');
+    expect(ix.localFailed('s'), isEmpty);
+    expect(ix.localFilesAll('s').map((f) => f.tries), everyElement(0));
+
+    // The next run asks for what was left.
+    busy = false;
+    run = await runner().run(one);
+    expect(run.deferred, 0);
+    expect(run.downloaded, 2);
+    expect(ix.localCount('s', state: LocalState.ok), 3);
+
+    // A server that cannot transcode at all right now is not even asked.
+    srv.put('/music/A/9.flac', 'nine');
+    srv.revision = 'r2';
+    dl.calls.clear();
+    run = await runner().run(MirrorConfig.under(tmp.path, 's', concurrency: 1, transcodes: false));
+    expect(dl.calls, isEmpty);
+    expect(run.deferred, 1);
+    expect(run.failed, 0);
+    expect(ix.localCount('s', state: LocalState.ok), 3, reason: 'what is here stays');
+  });
+
+  test('transcodes are asked for a few at a time, whatever the pool\'s size', () async {
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    for (var i = 0; i < 12; i++) {
+      srv.put('/music/T/$i.flac', 'track $i');
+    }
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.folder, key: '/music/T', quality: 'mp3-128'));
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.folder, key: '/music/A'));
+    final slow = _SlowDownloader(srv);
+    final wide = MirrorConfig.under(tmp.path, 's', concurrency: 6, transcodeConcurrency: 2);
+    final run = await MirrorRunner(index: ix, manifest: manifest, downloader: slow, now: () => clock).run(wide);
+    expect(run.error, isNull);
+    expect(run.downloaded, 14);
+    expect(slow.mostTranscodes, 2);
+    expect(slow.mostAtOnce, greaterThan(2), reason: 'the originals are not held to it');
   });
 
   // ── found reviewing the fixes above ────────────────────────────────────
@@ -1318,5 +1885,69 @@ class _LyingManifest extends FakeManifest {
                 ? RemoteTrack(id: t.id, path: t.path, size: t.size, modified: t.modified, hash: hash, hashV: t.hashV)
                 : t,
         ]);
+  }
+}
+
+/// The fake manifest with other lengths than the server's own for some
+/// paths: what a scanner that misjudged a file says.
+/// A server that cannot be reached.
+class _DeadManifest implements ManifestClient {
+  @override
+  Future<ManifestPage?> fetchPage({int? cursor, int limit = 2000, String? ifNoneMatch}) async =>
+      throw const SocketException('unreachable');
+}
+
+class _LengthManifest extends FakeManifest {
+  final Map<String, double> seconds;
+  _LengthManifest(super.server, this.seconds);
+
+  @override
+  Future<ManifestPage?> fetchPage({int? cursor, int limit = 2000, String? ifNoneMatch}) async {
+    final page = await super.fetchPage(cursor: cursor, limit: limit, ifNoneMatch: ifNoneMatch);
+    if (page == null) return null;
+    return ManifestPage(revision: page.revision, scanning: page.scanning, next: page.next, entries: [
+      for (final t in page.entries)
+        RemoteTrack(
+            id: t.id, path: t.path, size: t.size, modified: t.modified, hash: t.hash, hashV: t.hashV,
+            title: t.title, album: t.album, artist: t.artist,
+            duration: seconds[t.path] ?? t.duration),
+    ]);
+  }
+}
+
+/// A server whose transcodes are not audio at all (an error page, say).
+class _JunkTranscodes extends FakeDownloader {
+  _JunkTranscodes(super.server);
+
+  @override
+  Future<void> download(String path, String destination,
+      {bool requiresWiFi = false, Tier? tier, int? modified}) async {
+    if (tier == null) return super.download(path, destination, requiresWiFi: requiresWiFi, modified: modified);
+    await File(destination).writeAsString('<html>502 Bad Gateway</html>');
+  }
+}
+
+/// Takes its time, and counts how many transfers — and how many of them
+/// transcodes — are under way at once.
+class _SlowDownloader extends FakeDownloader {
+  int _all = 0, _transcodes = 0;
+  int mostAtOnce = 0, mostTranscodes = 0;
+  _SlowDownloader(super.server);
+
+  @override
+  Future<void> download(String path, String destination,
+      {bool requiresWiFi = false, Tier? tier, int? modified}) async {
+    _all++;
+    if (tier != null) _transcodes++;
+    if (_all > mostAtOnce) mostAtOnce = _all;
+    if (_transcodes > mostTranscodes) mostTranscodes = _transcodes;
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await super.download(path, destination,
+          requiresWiFi: requiresWiFi, tier: tier, modified: modified);
+    } finally {
+      _all--;
+      if (tier != null) _transcodes--;
+    }
   }
 }

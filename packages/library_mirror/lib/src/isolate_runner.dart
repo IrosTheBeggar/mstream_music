@@ -110,6 +110,7 @@ Future<SyncRun> runMirrorInIsolate<R>({
     if (to == null) return; // cannot be: a request follows the handshake
     Object? value;
     String? error;
+    var busy = false;
     // Asked for after the stop — the worker had not heard of it yet: nothing
     // more is fetched. (A request for the manifest or a list is still
     // answered: the run reads the stop off the answer and ends without an
@@ -158,12 +159,16 @@ Future<SyncRun> runMirrorInIsolate<R>({
             value = await nameProblem!(a[0] as String, a[1] as String);
         }
       }
+    } on ServerBusy catch (e) {
+      // The one error whose KIND the run acts on: it crosses as itself.
+      error = '$e';
+      busy = true;
     } catch (e) {
       error = '$e';
     }
     final stop = stopped();
     try {
-      to.send(_Reply(c.id, value, error, stop));
+      to.send(_Reply(c.id, value, error, stop, busy: busy));
     } catch (e) {
       // The answer itself cannot cross (it holds something that is tied to
       // this isolate): the run hears that, instead of waiting for ever.
@@ -298,7 +303,7 @@ Future<void> _work(_Boot boot) async {
       if (c == null) return;
       final error = m.error;
       if (error != null) {
-        c.completeError(_CallerError(error));
+        c.completeError(m.busy ? ServerBusy(error) : _CallerError(error));
       } else {
         c.complete(m.value);
       }
@@ -508,7 +513,10 @@ class _Reply {
   final Object? value;
   final String? error;
   final bool stop;
-  const _Reply(this.id, this.value, this.error, this.stop);
+
+  /// The error is a [ServerBusy].
+  final bool busy;
+  const _Reply(this.id, this.value, this.error, this.stop, {this.busy = false});
 }
 
 /// Caller → worker: stop.

@@ -360,6 +360,7 @@
   "libraryCopyStatus": "上次同步 {when} · {files} 个文件 · {size}",
   "libraryCopySyncing": "正在同步… {done} / {total}",
   "libraryCopyPreparing": "正在检查服务器…",
+  "libraryCopyWaitingServer": "等待服务器转换部分文件",
   "libraryCopySyncNow": "立即同步",
   "libraryCopyFailed": "{n} 个文件失败",
   "libraryCopyFailedTitle": "失败的文件",

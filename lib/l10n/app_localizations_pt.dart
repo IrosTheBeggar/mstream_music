@@ -1349,6 +1349,10 @@ class AppLocalizationsPt extends AppLocalizations {
   String get libraryCopyPreparing => 'Verificando o servidor…';
 
   @override
+  String get libraryCopyWaitingServer =>
+      'Aguardando o servidor converter alguns arquivos';
+
+  @override
   String get libraryCopySyncNow => 'Sincronizar agora';
 
   @override

@@ -15,6 +15,9 @@ import 'package:mstream_music/singletons/library_index.dart';
 import 'package:mstream_music/singletons/mirror_manager.dart';
 import 'package:mstream_music/singletons/outbox.dart';
 import 'package:mstream_music/singletons/server_list.dart';
+import 'package:mstream_music/util/local_copy.dart';
+
+import '../../packages/library_mirror/test/audio_fixtures.dart';
 
 /// A server's library as the manifest lists it: data path → (body, album).
 class _Library implements ManifestClient {
@@ -287,6 +290,7 @@ void main() {
     final onWifi0 = m.onWifi;
     final transport0 = m.wifiTransport;
     final mobile0 = m.mobile;
+    final ios0 = m.ios;
     final cancel0 = m.cancelTasks;
     final enqueue0 = m.enqueueTask;
     late Directory tmp;
@@ -314,12 +318,21 @@ void main() {
     /// The system finished a transfer: the bytes are where the task was told
     /// to put them, and the completion comes back like any other update.
     void land(DownloadTask t) {
-      final path = Uri.decodeComponent(Uri.parse(t.url).path)
-          .replaceFirst('/media', '');
+      final uri = Uri.parse(t.url);
+      final asked = Uri.decodeComponent(uri.path);
       // A task under BaseDirectory.root keeps its directory without the
       // leading separator.
       final dir = p.isAbsolute(t.directory) ? t.directory : '/${t.directory}';
-      File(p.join(dir, t.filename)).writeAsStringSync(lib.files[path]!.$1);
+      final file = File(p.join(dir, t.filename));
+      if (asked.startsWith('/transcode')) {
+        // The server's conversion: a real stream of the codec asked for,
+        // carrying the source's bytes so a test can tell whose it is.
+        final source = lib.files[asked.replaceFirst('/transcode', '')]!.$1;
+        file.writeAsBytesSync(
+            transcodeOf(uri.queryParameters['codec']!, ms: 3000, mark: 't:$source'));
+      } else {
+        file.writeAsStringSync(lib.files[asked.replaceFirst('/media', '')]!.$1);
+      }
       m.onTaskUpdate(TaskStatusUpdate(t, TaskStatus.complete));
     }
 
@@ -367,6 +380,7 @@ void main() {
       m.onWifi = onWifi0;
       m.wifiTransport = transport0;
       m.mobile = mobile0;
+      m.ios = ios0;
       m.cancelTasks = cancel0;
       m.enqueueTask = enqueue0;
       m.clientsFor = null;
@@ -617,6 +631,389 @@ void main() {
       Directory(p.join(tmp.path, 'index.db')).deleteSync();
     }, skip: Platform.isWindows ? 'an open file cannot be removed there' : null);
 
+    test('on an iPhone a file its player cannot decode is kept as an MP3 stand-in, asked for as bulk work', () async {
+      m.ios = true;
+      s
+        ..transcodeAvailable = true
+        ..transcodeBulk = 2;
+      lib.files['/music/A/4.opus'] = ('four', 'Alpha');
+      m.setKeepFullCopy(s, 'music', true);
+      // Three at a time: each is landed as it is handed over.
+      var landed = 0;
+      await until(() {
+        while (landed < queued.length) {
+          land(queued[landed++]);
+        }
+        return idle() && landed == 4;
+      }, what: 'the four transfers');
+      final converted = queued.singleWhere((t) => t.url.contains('4.opus'));
+      expect(Uri.parse(converted.url).path, '/transcode/music/A/4.opus');
+      expect(Uri.parse(converted.url).queryParameters,
+          {'codec': 'mp3', 'bitrate': '192k', 'bulk': '1', 'token': 'jwt'});
+      expect(queued.where((t) => t != converted).map((t) => Uri.parse(t.url).path),
+          everyElement(startsWith('/media/')),
+          reason: 'what the player plays is fetched as it is');
+      expect(m.statusFor(s)!.files, 4);
+      expect(m.statusFor(s)!.failed, 0);
+      final dl = p.join(tmp.path, 'dl');
+      final standIn = File(p.join(dl, 'media-transcoded', 'mp3-192', 'home', 'music', 'A', '4.mp3'));
+      expect(carries(standIn.readAsBytesSync(), 't:four'), isTrue);
+      expect(File(p.join(dl, 'media', 'home', 'music', 'A', '4.opus')).existsSync(), isFalse,
+          reason: 'no copy that cannot play');
+      // And it is what plays: the stand-in is found for the track's path.
+      expect(s.mirrorTiers, {'mp3-192'});
+      expect(playableLocalCopy(s, Directory(dl), '/music/A/4.opus', isIOS: true), standIn.path);
+      // Nothing to do the next time.
+      expect((await m.sync(s))!.unchanged, 4);
+      expect(queued, hasLength(4));
+    });
+
+    test('a server with no room for a bulk transcode: left for later, nothing failed', () async {
+      s
+        ..transcodeAvailable = true
+        ..transcodeBulk = 1
+        ..mirrorQuality = 'mp3-128';
+      ix().addSubscription(const Subscription(
+          server: 'home', kind: RuleKind.album, key: 'Alpha', quality: 'mp3-128'));
+      final running = m.sync(s);
+      await until(() => queued.length == 1, what: 'the first transcode');
+      expect(queued.single.url, contains('bulk=1'));
+      // Its queue for such work is full: the downloader gives up with the
+      // server's 503.
+      m.onTaskUpdate(TaskStatusUpdate(queued.single, TaskStatus.failed,
+          TaskHttpException('Service Unavailable', 503)));
+      final run = await running;
+      expect(run!.error, isNull);
+      expect(run.failed, 0);
+      expect(run.deferred, 2, reason: 'that one and the one behind it');
+      expect(queued, hasLength(1), reason: 'the second was not asked for');
+      expect(ix().localFailed('home'), isEmpty);
+      await until(idle, what: 'the status');
+      expect(m.statusFor(s)!.failed, 0);
+      // And the screen has it to say: two files wait on the server.
+      expect(m.statusFor(s)!.deferred, 2);
+
+      // A run that could not reach the server says nothing of them: they
+      // are still waiting.
+      lib.down = true;
+      final unreachable = await m.sync(s);
+      expect(unreachable!.error, isNotNull);
+      await until(idle, what: 'the status');
+      expect(m.statusFor(s)!.deferred, 2);
+      lib.down = false;
+
+      // Any other failure of the same request is the file's own.
+      queued.clear();
+      final again = m.sync(s);
+      await until(() => queued.length == 1, what: 'the transcode, asked again');
+      m.onTaskUpdate(TaskStatusUpdate(queued.single, TaskStatus.failed,
+          TaskHttpException('Internal Server Error', 500)));
+      await until(() => queued.length == 2, what: 'the next one');
+      land(queued.last);
+      final second = await again;
+      expect(second!.failed, 1);
+      expect(second.downloaded, 1);
+      expect(second.deferred, 0);
+      // The server took them this time: nothing waits on it any more.
+      await until(idle, what: 'the status');
+      expect(m.statusFor(s)!.deferred, 0);
+    });
+
+    test('a server caught without its ffmpeg does not cost the kept quality', () async {
+      // A newer server: the copy is kept at a rate only it makes.
+      s
+        ..transcodeAvailable = true
+        ..transcodeBulk = 2
+        ..transcodeBitrates = {
+          'mp3': ['128k', '192k', '256k', '320k']
+        }
+        ..mirrorQuality = 'mp3-320';
+      ix().addSubscription(const Subscription(
+          server: 'home', kind: RuleKind.album, key: 'Alpha', quality: 'mp3-320'));
+      final first = m.sync(s);
+      await until(() => queued.length == 2, what: 'the transcodes');
+      expect(queued.map((t) => Uri.parse(t.url).queryParameters['bitrate']), everyElement('320k'));
+      queued.toList().forEach(land);
+      expect((await first)!.downloaded, 2);
+
+      // It restarts, and a ping lands before its ffmpeg is up.
+      ServerManager().applyServerInfoForTest(s, {
+        'server': '6.35.0',
+        'features': {'sync': true, 'transcode': false},
+        'user': {'vpaths': ['music']},
+      });
+      expect(s.transcodeAvailable, isFalse);
+      expect(s.transcodes('mp3', 320), isTrue, reason: 'what it takes is as last heard');
+      queued.clear();
+      final during = await m.sync(s);
+      expect(during!.error, isNull);
+      expect(s.mirrorQuality, 'mp3-320');
+      expect(ix().subscriptionsFor('home').map((r) => r.quality), everyElement('mp3-320'));
+      expect(queued, isEmpty);
+      expect(during.unchanged, 2);
+      expect(during.trashed, 0);
+      // Nor is the kept quality judged at all while the server cannot
+      // transcode — even with nothing heard of its rates (a server object
+      // from before they were kept).
+      s.transcodeBitrates = null;
+      final unheard = await m.sync(s);
+      expect(unheard!.error, isNull);
+      expect(s.mirrorQuality, 'mp3-320');
+      expect(queued, isEmpty);
+
+      // And against a server that truly does not make the rate (an older
+      // one), the copy moves to the best it does make.
+      ServerManager().applyServerInfoForTest(s, {
+        'server': '6.30.0',
+        'features': {'sync': true, 'transcode': {'defaultCodec': 'opus', 'defaultBitrate': '96k'}},
+        'user': {'vpaths': ['music']},
+      });
+      final older = m.sync(s);
+      await until(() => queued.length == 2, what: 'the transcodes at the older rate');
+      expect(s.mirrorQuality, 'mp3-192');
+      expect(queued.map((t) => Uri.parse(t.url).queryParameters['bitrate']), everyElement('192k'));
+      queued.toList().forEach(land);
+      expect((await older)!.downloaded, 2);
+    });
+
+    test('only the server\'s own word makes it busy: a request that timed out is a failed transfer', () async {
+      s
+        ..transcodeAvailable = true
+        ..transcodeBulk = 1
+        ..mirrorQuality = 'mp3-128';
+      ix().addSubscription(const Subscription(
+          server: 'home', kind: RuleKind.album, key: 'Alpha', quality: 'mp3-128'));
+      // Every way the downloader has of saying "timed out": its limit on
+      // how long one task may run (a transcode that takes too long to
+      // arrive, at every run), and a server silent for too long. Taken for
+      // a busy server, the first would hold back every transcode behind it
+      // for good; as a failure it is counted, and given up on in its turn.
+      for (final timeout in const [
+        'Task timed out',
+        'java.net.SocketTimeoutException: timeout',
+        'java.net.SocketTimeoutException: Read timed out',
+        'The request timed out.',
+      ]) {
+        queued.clear();
+        final running = m.sync(s, trigger: 'periodic');
+        await until(() => queued.length == 1, what: 'the first transcode ($timeout)');
+        final first = Uri.decodeComponent(Uri.parse(queued.single.url).path);
+        m.onTaskUpdate(TaskStatusUpdate(
+            queued.single, TaskStatus.failed, TaskConnectionException(timeout)));
+        // The run goes on to the one behind it.
+        await until(() => queued.length == 2, what: 'the next transcode ($timeout)');
+        m.onTaskUpdate(TaskStatusUpdate(
+            queued.last, TaskStatus.failed, TaskConnectionException(timeout)));
+        final run = await running;
+        expect(run!.deferred, 0, reason: timeout);
+        expect(run.failed, 2, reason: timeout);
+        expect(first, startsWith('/transcode/'));
+      }
+      // Four runs in which both failed — the first let off as a run in
+      // which nothing came, three counted: given up on. The fifth asks for
+      // neither.
+      queued.clear();
+      final fifth = await m.sync(s, trigger: 'periodic');
+      expect(fifth!.failed, 0);
+      expect(fifth.deferred, 0);
+      expect(queued, isEmpty);
+
+      // And an original that timed out is a failed transfer, as ever.
+      ix().addSubscription(const Subscription(server: 'home', kind: RuleKind.album, key: 'Beta'));
+      final third = m.sync(s, trigger: 'periodic');
+      await until(() => queued.length == 1, what: 'the original');
+      expect(queued.single.url, contains('/media/'));
+      m.onTaskUpdate(TaskStatusUpdate(queued.single, TaskStatus.failed,
+          TaskConnectionException('java.net.SocketTimeoutException: timeout')));
+      final last = await third;
+      expect(last!.deferred, 0);
+      expect(last.failed, 1);
+    });
+
+    test('a server that cannot transcode does not keep "Sync now" owed: giving up resumes', () async {
+      // A tier rule on a server with no ffmpeg: every run leaves its two
+      // transcodes for later. Beside it, an original that always fails.
+      s
+        ..transcodeAvailable = false
+        ..mirrorQuality = 'mp3-128';
+      ix().addSubscription(const Subscription(
+          server: 'home', kind: RuleKind.album, key: 'Alpha', quality: 'mp3-128'));
+      ix().addSubscription(const Subscription(server: 'home', kind: RuleKind.album, key: 'Beta'));
+      Future<SyncRun?> failing(String trigger) async {
+        final before = queued.length;
+        final running = m.sync(s, trigger: trigger);
+        await until(() => queued.length == before + 1, what: 'the original ($trigger)');
+        expect(queued.last.url, contains('/media/'));
+        m.onTaskUpdate(TaskStatusUpdate(queued.last, TaskStatus.failed,
+            TaskHttpException('Internal Server Error', 500)));
+        return running;
+      }
+
+      for (var i = 0; i < 3; i++) {
+        final run = await failing('periodic');
+        expect(run!.failed, 1);
+        expect(run.deferred, 2);
+      }
+      var before = queued.length;
+      expect((await m.sync(s, trigger: 'periodic'))!.failed, 0);
+      expect(queued, hasLength(before), reason: 'given up on');
+
+      // By hand: tried again, fails again — one run against it.
+      expect((await failing('manual'))!.deferred, 2);
+      // The timer's runs go on asking twice more, and then no longer:
+      // the transcodes still waiting do not keep the user's retry alive.
+      await failing('periodic');
+      await failing('periodic');
+      before = queued.length;
+      for (var i = 0; i < 3; i++) {
+        final run = await m.sync(s, trigger: 'periodic');
+        expect(run!.failed, 0, reason: 'timer run ${i + 1} after giving up again');
+        expect(run.deferred, 2);
+      }
+      expect(queued, hasLength(before));
+    });
+
+    test('"Sync now" off Wi-Fi still gets the files that were given up on their try, when Wi-Fi is back', () async {
+      ix().addSubscription(const Subscription(server: 'home', kind: RuleKind.album, key: 'Beta'));
+      for (var i = 0; i < 3; i++) {
+        final before = queued.length;
+        final running = m.sync(s, trigger: 'periodic');
+        await until(() => queued.length == before + 1, what: 'the transfer');
+        m.onTaskUpdate(TaskStatusUpdate(queued.last, TaskStatus.failed,
+            TaskHttpException('Internal Server Error', 500)));
+        expect((await running)!.failed, 1);
+      }
+      expect((await m.sync(s, trigger: 'periodic'))!.failed, 0, reason: 'given up on');
+      expect(queued, hasLength(3));
+
+      // Asked for by hand on cellular, with Wi-Fi only: nothing moves, and
+      // the file waits for Wi-Fi like any other.
+      wifi = false;
+      final held = await m.sync(s);
+      expect(held!.pending, 1, reason: 'counted among what waits: it will be tried');
+      expect(queued, hasLength(3));
+
+      // Wi-Fi: the run that follows is not the user's own — and makes the
+      // try they asked for.
+      wifi = true;
+      await m.onConnectivityChanged();
+      await until(() => queued.length == 4, what: 'the transfer, on Wi-Fi');
+      land(queued.last);
+      await until(idle, what: 'the run');
+      expect(ix().localFailed('home'), isEmpty);
+      expect(ix().localCount('home', state: LocalState.ok), 1);
+
+      // Made once: a file that fails from here on is given up on again by
+      // the timer's runs, with no try owed.
+      lib.files['/music/B/4.mp3'] = ('four', 'Beta');
+      lib.revision = 'r2';
+      for (var i = 0; i < 3; i++) {
+        final before = queued.length;
+        final running = m.sync(s, trigger: 'periodic');
+        await until(() => queued.length == before + 1, what: 'the new file\'s transfer');
+        m.onTaskUpdate(TaskStatusUpdate(queued.last, TaskStatus.failed,
+            TaskHttpException('Internal Server Error', 500)));
+        expect((await running)!.failed, 1);
+      }
+      final before = queued.length;
+      expect((await m.sync(s, trigger: 'periodic'))!.failed, 0);
+      expect(queued, hasLength(before));
+    });
+
+    test('"Sync now" on a server with no room still owes the given-up transcodes their try', () async {
+      s
+        ..transcodeAvailable = true
+        ..transcodeBulk = 1
+        ..mirrorQuality = 'mp3-128';
+      ix().addSubscription(const Subscription(
+          server: 'home', kind: RuleKind.album, key: 'Beta', quality: 'mp3-128'));
+      for (var i = 0; i < 3; i++) {
+        final before = queued.length;
+        final running = m.sync(s, trigger: 'periodic');
+        await until(() => queued.length == before + 1, what: 'the transcode');
+        m.onTaskUpdate(TaskStatusUpdate(queued.last, TaskStatus.failed,
+            TaskHttpException('Internal Server Error', 500)));
+        expect((await running)!.failed, 1);
+      }
+      expect((await m.sync(s, trigger: 'periodic'))!.failed, 0, reason: 'given up on');
+      final before = queued.length;
+
+      // Asked for by hand while the server's queue is full: asked, refused,
+      // left for later — the try was not made.
+      final byHand = m.sync(s);
+      await until(() => queued.length == before + 1, what: 'the transcode, by hand');
+      m.onTaskUpdate(TaskStatusUpdate(queued.last, TaskStatus.failed,
+          TaskHttpException('Service Unavailable', 503)));
+      expect((await byHand)!.deferred, 1);
+
+      // The timer's next run makes it.
+      final later = m.sync(s, trigger: 'periodic');
+      await until(() => queued.length == before + 2, what: 'the transcode, once there is room');
+      land(queued.last);
+      expect((await later)!.downloaded, 1);
+      expect(ix().localFailed('home'), isEmpty);
+    });
+
+    test('a stop the user asked for leaves no "waiting for the server" behind', () async {
+      s
+        ..transcodeAvailable = true
+        ..transcodeBulk = 1
+        ..mirrorQuality = 'mp3-128';
+      ix().addSubscription(const Subscription(
+          server: 'home', kind: RuleKind.album, key: 'Alpha', quality: 'mp3-128'));
+      final busy = m.sync(s);
+      await until(() => queued.length == 1, what: 'the first transcode');
+      m.onTaskUpdate(TaskStatusUpdate(queued.single, TaskStatus.failed,
+          TaskHttpException('Service Unavailable', 503)));
+      await busy;
+      await until(idle, what: 'the status');
+      expect(m.statusFor(s)!.deferred, 2);
+
+      // The next run meets the same full queue, and the user stops it in
+      // that moment. What is missing now is missing because of the stop:
+      // neither the note from before nor this run's own count stays.
+      queued.clear();
+      final stopped = m.sync(s);
+      await until(() => queued.length == 1, what: 'the transcode, asked again');
+      m.onTaskUpdate(TaskStatusUpdate(queued.single, TaskStatus.failed,
+          TaskHttpException('Service Unavailable', 503)));
+      m.cancel(s);
+      final run = await stopped;
+      expect(run!.deferred, greaterThan(0), reason: 'the run did meet the full queue');
+      await until(idle, what: 'the status');
+      expect(m.statusFor(s)!.deferred, 0);
+    });
+
+    test('a file that keeps failing is left alone by the timer\'s runs, and tried again when the user asks', () async {
+      ix().addSubscription(const Subscription(server: 'home', kind: RuleKind.album, key: 'Beta'));
+      Future<SyncRun?> failing(String trigger) async {
+        final before = queued.length;
+        final running = m.sync(s, trigger: trigger);
+        await until(() => queued.length == before + 1, what: 'the transfer');
+        m.onTaskUpdate(TaskStatusUpdate(queued.last, TaskStatus.failed,
+            TaskHttpException('Internal Server Error', 500)));
+        return running;
+      }
+
+      for (var i = 0; i < 3; i++) {
+        expect((await failing('periodic'))!.failed, 1);
+      }
+      // Given up on: the next scheduled run does not spend the transfer.
+      final quiet = await m.sync(s, trigger: 'periodic');
+      expect(quiet!.failed, 0);
+      expect(queued, hasLength(3));
+      await until(idle, what: 'the status');
+      expect(m.statusFor(s)!.failed, 1, reason: 'still listed, with its reason');
+
+      // "Sync now" tries it once more — and this time it comes.
+      final byHand = m.sync(s);
+      await until(() => queued.length == 4, what: 'the transfer, by hand');
+      land(queued.last);
+      expect((await byHand)!.downloaded, 1);
+      await until(idle, what: 'the status');
+      expect(m.statusFor(s)!.failed, 0);
+    });
+
     test('two calls in the same turn start one run; stop waits for it to end', () async {
       m.setKeepFullCopy(s, 'music', true); // the first call
       final second = m.sync(s);
@@ -822,10 +1219,121 @@ void main() {
   });
 
   test('the qualities offered on iOS leave out what AVPlayer cannot decode', () {
-    expect(MirrorManager.qualitiesFor(isIOS: false), MirrorManager.allQualities);
+    expect(MirrorManager.qualitiesFor(isIOS: false),
+        ['original', 'mp3-192', 'mp3-128', 'opus-128', 'opus-96', 'opus-64', 'aac-128']);
     final ios = MirrorManager.qualitiesFor(isIOS: true);
     expect(ios, ['original', 'mp3-192', 'mp3-128', 'aac-128']);
     expect(ios.any((q) => q.startsWith('opus')), isFalse);
+  });
+
+  group('what the server\'s /transcode takes', () {
+    Server pinged(Map<String, dynamic>? transcode) {
+      final s = Server('http://h:1', null, null, 'jwt', 'home');
+      ServerManager().applyServerInfoForTest(s, {
+        'server': '6.35.0',
+        'features': {'sync': true, 'transcode': transcode ?? false},
+        'user': {'vpaths': ['music']},
+      });
+      return s;
+    }
+
+    const newer = {
+      'defaultCodec': 'opus',
+      'defaultBitrate': '96k',
+      'codecs': {
+        'mp3': {'bitrates': ['64k', '96k', '128k', '192k', '256k', '320k'], 'sampleRates': [44100, 48000]},
+        'opus': {'bitrates': ['64k', '96k', '128k', '192k']},
+        'aac': {'bitrates': ['64k', '96k', '128k', '192k']},
+      },
+      'bulk': {'concurrency': 2},
+    };
+
+    test('a newer server lists its rates and takes bulk work; an older one says neither', () {
+      final s = pinged(newer);
+      expect(s.transcodeAvailable, isTrue);
+      expect(s.transcodeBulk, 2);
+      expect(s.transcodes('mp3', 320), isTrue);
+      expect(s.transcodes('opus', 320), isFalse, reason: 'Opus stops at 192k');
+      expect(s.transcodes('flac', 128), isFalse, reason: 'a codec it does not list');
+      // The two survive a restart, like the rest of what a ping says.
+      final back = Server.fromJson(jsonDecode(jsonEncode(s.toJson())) as Map<String, dynamic>);
+      expect(back.transcodeBulk, 2);
+      expect(back.transcodes('mp3', 256), isTrue);
+      expect(back.transcodeOptionsKey, s.transcodeOptionsKey);
+
+      final older = pinged({'defaultCodec': 'opus', 'defaultBitrate': '96k'});
+      expect(older.transcodeAvailable, isTrue);
+      expect(older.transcodeBulk, isNull);
+      expect(older.transcodeBitrates, isNull);
+      expect(older.transcodes('mp3', 192), isTrue, reason: 'the four every server takes');
+      expect(older.transcodes('mp3', 320), isFalse);
+      expect(older.transcodeOptionsKey, isNot(s.transcodeOptionsKey));
+
+      // No ffmpeg right now (it is still starting, or its set-up failed):
+      // the server cannot transcode — and what it takes when it can stays
+      // as last heard, so nothing kept at one of its rates is taken for a
+      // rate it does not make.
+      ServerManager().applyServerInfoForTest(s, {
+        'server': '6.35.0',
+        'features': {'sync': true, 'transcode': false},
+        'user': {'vpaths': ['music']},
+      });
+      expect(s.transcodeAvailable, isFalse);
+      expect(s.transcodeBulk, 2);
+      expect(s.transcodes('mp3', 320), isTrue);
+      // It answers again, as an older server would: that is heard.
+      ServerManager().applyServerInfoForTest(s, {
+        'server': '6.30.0',
+        'features': {'sync': true, 'transcode': {'defaultCodec': 'opus', 'defaultBitrate': '96k'}},
+        'user': {'vpaths': ['music']},
+      });
+      expect(s.transcodeAvailable, isTrue);
+      expect(s.transcodeBulk, isNull);
+      expect(s.transcodes('mp3', 320), isFalse);
+      // Shapes a fork might send instead never throw.
+      expect(pinged({'codecs': 'yes', 'bulk': true}).transcodeBulk, isNull);
+      expect(pinged({'codecs': {'mp3': ['320k']}, 'bulk': {'concurrency': 0}}).transcodes('mp3', 320), isFalse);
+    });
+
+    test('a kept quality the server does not make falls to the closest one it offers', () {
+      final older = pinged({'defaultCodec': 'opus', 'defaultBitrate': '96k'});
+      String closest(Server s, String kept, {bool isIOS = false}) =>
+          MirrorManager.closestQuality(s, Tier.parse(kept)!, isIOS: isIOS);
+      expect(closest(older, 'mp3-320'), 'mp3-192');
+      expect(closest(older, 'mp3-256'), 'mp3-192');
+      // Nothing of its codec at or below it: the lowest above.
+      final high = pinged({'codecs': {'opus': {'bitrates': ['96k', '128k']}, 'mp3': {'bitrates': ['320k']}}});
+      expect(closest(high, 'opus-64'), 'opus-96');
+      expect(closest(high, 'mp3-128'), 'mp3-320');
+      // Nothing of its codec at all: the files as they are.
+      expect(closest(high, 'aac-128'), Quality.original);
+      // Only what is offered on this device: no Opus tier on an iPhone.
+      expect(closest(high, 'opus-64', isIOS: true), Quality.original);
+    });
+
+    test('the rates offered follow the server, and the stand-in is the best MP3 it makes', () {
+      final s = pinged(newer);
+      expect(MirrorManager.qualitiesFor(isIOS: false, server: s),
+          ['original', 'mp3-320', 'mp3-256', 'mp3-192', 'mp3-128', 'opus-128', 'opus-96', 'opus-64', 'aac-128']);
+      expect(MirrorManager.qualitiesFor(isIOS: true, server: s),
+          ['original', 'mp3-320', 'mp3-256', 'mp3-192', 'mp3-128', 'aac-128']);
+      final older = pinged({'defaultCodec': 'opus', 'defaultBitrate': '96k'});
+      expect(MirrorManager.qualitiesFor(isIOS: false, server: older), isNot(contains('mp3-320')));
+
+      // Only an iPhone's player leaves anything out.
+      expect(MirrorManager.deviceFor(s, isIOS: false).unplayable, isEmpty);
+      expect(MirrorManager.deviceFor(s, isIOS: false).standIn, isNull);
+      final iphone = MirrorManager.deviceFor(s, isIOS: true);
+      expect(iphone.standIn, 'mp3-320');
+      expect(iphone.plays('/music/a.flac'), isTrue);
+      expect(iphone.plays('/music/a.opus'), isFalse);
+      expect(iphone.plays('/music/a.OGG'), isFalse);
+      expect(MirrorManager.deviceFor(older, isIOS: true).standIn, 'mp3-192');
+      // A server that makes no MP3 has nothing to stand in.
+      final noMp3 = pinged({'codecs': {'opus': {'bitrates': ['96k', '128k']}}});
+      expect(MirrorManager.deviceFor(noMp3, isIOS: true).standIn, isNull);
+      expect(tierPlayable(iphone.standIn!, isIOS: true), isTrue);
+    });
   });
 
   group('Server library-copy settings', () {

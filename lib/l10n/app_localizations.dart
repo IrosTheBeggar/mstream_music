@@ -2361,6 +2361,12 @@ abstract class AppLocalizations {
   /// **'Checking the server…'**
   String get libraryCopyPreparing;
 
+  /// No description provided for @libraryCopyWaitingServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the server to convert some files'**
+  String get libraryCopyWaitingServer;
+
   /// No description provided for @libraryCopySyncNow.
   ///
   /// In en, this message translates to:

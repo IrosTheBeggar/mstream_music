@@ -89,6 +89,18 @@ class RemoteTrack {
     this.hasLyrics = false,
   });
 
+  /// The file's average bitrate in kbit/s — its bytes over its length, so a
+  /// little over the audio's own where it carries a cover — or null when
+  /// the manifest gives no size or no length.
+  int? get kbps => size != null && duration != null && duration! > 0
+      ? (size! * 8 / duration! / 1000).round()
+      : null;
+
+  /// The server's file as the manifest says it now, for telling "the file
+  /// that failed" from "another file under its name": its modified time and
+  /// its size (0 where the manifest gives none).
+  String get version => '${modified ?? 0}:${size ?? 0}';
+
   /// The same row with the caller's [rating] (the rated list is fresher
   /// than the manifest's lite block).
   RemoteTrack withRating(int? rating) => RemoteTrack(
@@ -200,6 +212,12 @@ class LocalFile {
   final int? verifiedAt;
   final String? error;
 
+  /// The runs in a row the fetch of this copy failed in, for the server's
+  /// file as [failedAs] names it ([RemoteTrack.version]). A copy that
+  /// landed starts over at 0.
+  final int tries;
+  final String? failedAs;
+
   const LocalFile({
     required this.server,
     required this.path,
@@ -212,6 +230,8 @@ class LocalFile {
     this.hash,
     this.verifiedAt,
     this.error,
+    this.tries = 0,
+    this.failedAs,
   });
 
   factory LocalFile.fromRow(Map<String, Object?> r) => LocalFile(
@@ -226,6 +246,8 @@ class LocalFile {
         origin: r['origin'] as String,
         verifiedAt: _int(r['verified_at']),
         error: _str(r['error']),
+        tries: _int(r['tries']) ?? 0,
+        failedAs: _str(r['failed_as']),
       );
 }
 
@@ -279,6 +301,11 @@ class SyncRun {
   /// the caller of the run — not stored, so 0 on a row read back.
   final int pending;
 
+  /// Transcodes the run left for a later one because the server had no
+  /// room for them right now (`ServerBusy`: its queue of bulk transcodes
+  /// was full). Not failures, and not stored either.
+  final int deferred;
+
   const SyncRun({
     this.id,
     required this.server,
@@ -295,6 +322,7 @@ class SyncRun {
     this.bytes = 0,
     this.error,
     this.pending = 0,
+    this.deferred = 0,
   });
 
   factory SyncRun.fromRow(Map<String, Object?> r) => SyncRun(
@@ -360,6 +388,32 @@ abstract final class Quality {
   static const String original = 'original';
 }
 
+/// Whether the server lists [dataPath] (`/<library>/<rel>`) but will not
+/// serve it: a part of it below its library starts with a dot — a folder
+/// such as `.38 Special`, or a Mac's `._01 Song.mp3` beside each file it
+/// copied. mStream serves `/media/<library>/` with express.static, whose
+/// dotfiles policy answers 404 for any such part of the path, while its
+/// scanner lists them all the same. (The library's own name may start with
+/// a dot: that is the route, which it serves. `/transcode` reads the file
+/// itself and has no such rule.) A port of the SD card transfer's `hidden`
+/// (mstream-terminal-player, `src/device/card/plan.rs`).
+bool isHiddenPath(String dataPath) {
+  final parts = dataPath.split('/');
+  // '', the library, then what lies below it.
+  for (var i = 2; i < parts.length; i++) {
+    if (parts[i].startsWith('.')) return true;
+  }
+  return false;
+}
+
+/// The extension of the file a data path names, lower case and without its
+/// dot — '' when the name has none.
+String extensionOf(String path) {
+  final name = path.substring(path.lastIndexOf('/') + 1);
+  final dot = name.lastIndexOf('.');
+  return dot <= 0 ? '' : name.substring(dot + 1).toLowerCase();
+}
+
 /// A transcoded quality tier, `<codec>-<kbps>` (`mp3-192`, `opus-96`): what
 /// the server's `/transcode` endpoint makes of the original at that codec
 /// and bitrate (A7). A tier's copies live in their own tree
@@ -389,6 +443,29 @@ class Tier {
 
   /// The container the server writes: opus in ogg, aac as ADTS, mp3 as is.
   String get extension => codec == 'opus' ? 'ogg' : codec;
+
+  /// Whether a file named with [extension] (lower case, no dot) already
+  /// holds this tier's codec, so that converting it would only decode and
+  /// encode the same thing again. Going by the name, like the rest of the
+  /// server's file model: `.m4a` is taken for AAC (a lossless one is far
+  /// over any tier's bitrate, which is asked next — [keepsOriginal]); an
+  /// Opus stream named `.ogg` is not recognised, and is converted.
+  bool holds(String extension) => switch (codec) {
+        'mp3' => extension == 'mp3',
+        'opus' => extension == 'opus',
+        'aac' => extension == 'aac' || extension == 'm4a',
+        _ => false,
+      };
+
+  /// Whether [t] is kept as the server has it under this tier: it is
+  /// already in the codec, at no more than the tier's bitrate. Converting
+  /// it would make a larger file that sounds worse — a 128k MP3 made into
+  /// a 192k one. Unknown bitrate (no size or length in the manifest):
+  /// converted, as everything was.
+  bool keepsOriginal(RemoteTrack t) {
+    final rate = t.kbps;
+    return holds(extensionOf(t.path)) && rate != null && rate <= kbps;
+  }
 
   /// [dataPath] (or a relative path) with its extension swapped for the
   /// tier's; '/'-separated on every platform, like the data paths.

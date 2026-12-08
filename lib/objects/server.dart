@@ -81,6 +81,30 @@ class Server {
   String? transcodeDefaultCodec;
   String? transcodeDefaultBitrate;
 
+  // What /transcode takes beyond that, from the same block (mStream 6.33+),
+  // refreshed and persisted with it:
+  //   transcodeBitrates — per codec, the bitrates it takes ('mp3' goes up to
+  //     '320k'). Null on a server that does not say: then every codec takes
+  //     the four they always took ([transcodes]).
+  //   transcodeBulk — how many bulk transcodes it runs at once
+  //     (`?bulk=1`: one file of a long job, kept out of the cache listeners
+  //     are served from). Null: it does not know the flag.
+  Map<String, List<String>>? transcodeBitrates;
+  int? transcodeBulk;
+
+  /// Whether the server's /transcode takes [codec] at [kbps] — as far as it
+  /// has said. Asking for a rate it does not take gets its default rate,
+  /// silently.
+  bool transcodes(String codec, int kbps) {
+    final listed = transcodeBitrates;
+    if (listed == null) return const {64, 96, 128, 192}.contains(kbps);
+    return listed[codec]?.contains('${kbps}k') ?? false;
+  }
+
+  /// The two fields above as one value, to tell whether they changed.
+  String get transcodeOptionsKey => '$transcodeBulk|'
+      '${[for (final e in (transcodeBitrates ?? const {}).entries) '${e.key}:${e.value.join(',')}'].join(';')}';
+
   // Discovery (sonic-similarity) capability flags from /api/v1/ping, refreshed
   // on each ping and PERSISTED like [transcodeAvailable]. Unlike transcoding
   // these are gated STRICTLY on `== true` (no optimistic-null window): the
@@ -550,6 +574,18 @@ class Server {
             json['transcodeAvailable'] is bool ? json['transcodeAvailable'] : null,
         transcodeDefaultCodec = json['transcodeDefaultCodec'] as String?,
         transcodeDefaultBitrate = json['transcodeDefaultBitrate'] as String?,
+        transcodeBitrates = json['transcodeBitrates'] is Map
+            ? {
+                for (final e in (json['transcodeBitrates'] as Map).entries)
+                  if (e.key is String && e.value is List)
+                    e.key as String: [
+                      for (final b in e.value as List)
+                        if (b is String) b
+                    ]
+              }
+            : null,
+        transcodeBulk =
+            json['transcodeBulk'] is int ? json['transcodeBulk'] as int : null,
         discoveryAvailable =
             json['discoveryAvailable'] is bool ? json['discoveryAvailable'] : null,
         discoveryP2pAvailable = json['discoveryP2pAvailable'] is bool
@@ -654,6 +690,8 @@ class Server {
         'transcodeAvailable': transcodeAvailable,
         'transcodeDefaultCodec': transcodeDefaultCodec,
         'transcodeDefaultBitrate': transcodeDefaultBitrate,
+        'transcodeBitrates': transcodeBitrates,
+        'transcodeBulk': transcodeBulk,
         'discoveryAvailable': discoveryAvailable,
         'discoveryP2pAvailable': discoveryP2pAvailable,
         'federationDiscoveryAvailable': federationDiscoveryAvailable,

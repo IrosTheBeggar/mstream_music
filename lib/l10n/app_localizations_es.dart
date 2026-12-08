@@ -1354,6 +1354,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get libraryCopyPreparing => 'Comprobando el servidor…';
 
   @override
+  String get libraryCopyWaitingServer =>
+      'Esperando a que el servidor convierta algunos archivos';
+
+  @override
   String get libraryCopySyncNow => 'Sincronizar ahora';
 
   @override

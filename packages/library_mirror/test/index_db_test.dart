@@ -308,6 +308,66 @@ void main() {
     });
   });
 
+  group('failures counted', () {
+    test('one more for the same file, from one for another — or after it was given up on', () {
+      ix.upsertLocal(lf('/a', state: LocalState.failed));
+      ix.upsertLocal(lf('/b'));
+      void miss(String path, String version) => ix.countFailures(
+          's', [(path: path, quality: 'original', version: version)], giveUpAfter: 3);
+      (int, String?) at(String path) {
+        final f = ix.localFile('s', path)!;
+        return (f.tries, f.failedAs);
+      }
+
+      expect(at('/a'), (0, null));
+      miss('/a', '10:1');
+      expect(at('/a'), (1, '10:1'));
+      miss('/a', '10:1');
+      miss('/a', '10:1');
+      expect(at('/a'), (3, '10:1'));
+      // Tried once more by hand, and failed again: its count starts over.
+      miss('/a', '10:1');
+      expect(at('/a'), (1, '10:1'));
+      // The server's file changed.
+      miss('/a', '10:1');
+      miss('/a', '20:2');
+      expect(at('/a'), (1, '20:2'));
+      // A copy that is fine carries the count of the replace that failed.
+      miss('/b', '5:5');
+      expect(at('/b'), (1, '5:5'));
+      expect(ix.localFile('s', '/b')!.state, LocalState.ok);
+      // A copy that lands starts over.
+      ix.upsertLocal(lf('/a'));
+      expect(at('/a'), (0, null));
+      // No row, nothing counted — and nothing made up.
+      miss('/nowhere', '1:1');
+      expect(ix.localFile('s', '/nowhere'), isNull);
+    });
+
+    test('a copy that is let off starts over, and is given up on again only after as many runs', () {
+      ix.upsertLocal(lf('/a', state: LocalState.failed));
+      ix.upsertLocal(lf('/b', state: LocalState.failed));
+      void miss(String path) => ix.countFailures(
+          's', [(path: path, quality: 'original', version: '10:1')], giveUpAfter: 3);
+      for (var i = 0; i < 3; i++) {
+        miss('/a');
+        miss('/b');
+      }
+      ix.forgive('s', [(path: '/a', quality: 'original'), (path: '/gone', quality: 'original')]);
+      final a = ix.localFile('s', '/a')!;
+      expect((a.tries, a.failedAs, a.state), (0, '10:1', LocalState.failed),
+          reason: 'still a failed copy of that file: only its count is gone');
+      expect(ix.localFile('s', '/b')!.tries, 3, reason: 'not named, not let off');
+      expect(ix.localFile('s', '/gone'), isNull);
+      // Three more failed runs before it is given up on again.
+      miss('/a');
+      expect(ix.localFile('s', '/a')!.tries, 1);
+      miss('/a');
+      miss('/a');
+      expect(ix.localFile('s', '/a')!.tries, 3);
+    });
+  });
+
   group('subscriptions', () {
     test('required-by edges count enabled rules and die with their rule', () {
       final album = ix.addSubscription(

@@ -32,10 +32,45 @@ class MirrorServer {
 
   /// The server's transcode of a data path at [tier] (`/transcode/<path>`
   /// with `codec` and `bitrate`), streamed chunked — no size to expect.
-  Uri transcode(String dataPath, Tier tier) => Uri.parse(
+  /// With [bulk], as one file of a long job (`bulk=1`, mStream 6.33): kept
+  /// out of the cache the listeners' transcodes are served from, and
+  /// queued behind the server's cap for such work.
+  Uri transcode(String dataPath, Tier tier, {bool bulk = false}) => Uri.parse(
       '$base/transcode${encodeDataPath(dataPath)}'
       '?codec=${tier.codec}&bitrate=${tier.bitrate}'
+      '${bulk ? '&bulk=1' : ''}'
       '${token == null ? '' : '&token=$token'}');
+
+  /// What the server's `GET /api/` says of its /transcode, in
+  /// `features.transcode`:
+  ///
+  ///  - `able`: false on a server with no working ffmpeg (the field is
+  ///    `false` there), true on one that describes its transcoder, null
+  ///    where nothing was said (it did not answer, or predates the field);
+  ///  - `bulk`: how many bulk transcodes it runs at once
+  ///    (`bulk.concurrency`), or null when it does not take `bulk=1` (an
+  ///    older server, one that cannot transcode, one that did not answer).
+  Future<({bool? able, int? bulk})> transcoding(http.Client client) async {
+    try {
+      final res = await client
+          .get(api('/api/'), headers: headers)
+          .timeout(const Duration(seconds: 30));
+      if (res.statusCode != 200) return (able: null, bulk: null);
+      final features = (jsonDecode(res.body) as Map)['features'];
+      final transcode = features is Map ? features['transcode'] : null;
+      if (transcode == false) return (able: false, bulk: null);
+      if (transcode is! Map) return (able: null, bulk: null);
+      final bulk = transcode['bulk'];
+      final n = bulk is Map ? bulk['concurrency'] : null;
+      return (able: true, bulk: n is int && n >= 1 ? n : null);
+    } catch (_) {
+      return (able: null, bulk: null);
+    }
+  }
+
+  /// [transcoding]'s `bulk` alone.
+  Future<int?> bulkTranscodes(http.Client client) async =>
+      (await transcoding(client)).bulk;
 
   /// A cover by its content-addressed name, at the list-row size.
   Uri art(String artFile, {String compress = 'm'}) => Uri.parse(Uri.encodeFull(
@@ -117,19 +152,47 @@ class HttpManifestClient implements ManifestClient {
 ///
 /// A transfer that stops delivering bytes for [stall] fails instead of
 /// hanging the run: the bytes that arrived stay for the next one.
+///
+/// With [bulk] a transcode is asked for as bulk work. The server then
+/// answers 503 with `Retry-After` when its queue for such work is full:
+/// that is waited out and asked again, for up to [busyWait] a file — after
+/// which it is a [ServerBusy], the server's failure and not the file's.
 class HttpDownloader implements Downloader {
   final MirrorServer server;
   final http.Client client;
   final Duration stall;
+  final bool bulk;
+  final Duration busyWait;
   HttpDownloader(this.server, this.client,
-      {this.stall = const Duration(seconds: 60)});
+      {this.stall = const Duration(seconds: 60),
+      this.bulk = false,
+      this.busyWait = const Duration(minutes: 30)});
 
   @override
   Future<void> download(String path, String destination,
       {bool requiresWiFi = false, Tier? tier, int? modified}) async {
+    if (tier == null || !bulk) {
+      return _download(path, destination, tier: tier, modified: modified);
+    }
+    final waited = Stopwatch()..start();
+    while (true) {
+      try {
+        return await _download(path, destination, tier: tier, modified: modified);
+      } on _Busy catch (busy) {
+        if (waited.elapsed + busy.retryAfter > busyWait) throw const ServerBusy();
+        await Future<void>.delayed(busy.retryAfter);
+      }
+    }
+  }
+
+  Future<void> _download(String path, String destination,
+      {Tier? tier, int? modified}) async {
     final file = File(destination);
     final req = http.Request(
-        'GET', tier == null ? server.media(path) : server.transcode(path, tier));
+        'GET',
+        tier == null
+            ? server.media(path)
+            : server.transcode(path, tier, bulk: bulk));
     var offset = 0;
     if (tier == null && modified != null && await file.exists()) {
       offset = await file.length();
@@ -139,10 +202,18 @@ class HttpDownloader implements Downloader {
             DateTime.fromMillisecondsSinceEpoch(modified, isUtc: true));
       }
     }
-    final res = await client.send(req).timeout(_timeout);
+    // A bulk transcode may sit in the server's queue for a minute before
+    // its first byte.
+    final res = await client
+        .send(req)
+        .timeout(tier != null && bulk ? _timeout * 3 : _timeout);
     final resume = res.statusCode == 206 && offset > 0;
     if (res.statusCode != 200 && !resume) {
       await res.stream.drain<void>();
+      final retry = int.tryParse(res.headers['retry-after'] ?? '');
+      if (tier != null && bulk && res.statusCode == 503 && retry != null) {
+        throw _Busy(Duration(seconds: retry.clamp(1, 300)));
+      }
       // A partial the server would not resume from (416 — or mStream's 500
       // for a range past the end) is discarded: the next run starts clean
       // instead of asking the same question again.
@@ -164,6 +235,12 @@ class HttpDownloader implements Downloader {
     }
     await sink.close();
   }
+}
+
+/// The server's queue of bulk transcodes is full: ask again after this.
+class _Busy implements Exception {
+  final Duration retryAfter;
+  const _Busy(this.retryAfter);
 }
 
 /// The browse lists the index keeps for offline use.

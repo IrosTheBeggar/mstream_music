@@ -59,6 +59,19 @@ abstract class ManifestBodyClient implements ManifestClient {
       {int? cursor, int limit = 2000, String? ifNoneMatch});
 }
 
+/// Thrown by a [Downloader] when the server has no room for a transcode
+/// right now — its queue of bulk transcodes is full (mStream answers 503
+/// with `Retry-After`). Not this file's failure: the run leaves it, and the
+/// transcodes after it, for a later run, and counts them in
+/// `SyncRun.deferred`.
+class ServerBusy implements Exception {
+  final String message;
+  const ServerBusy([this.message = 'the server has no room for a transcode right now']);
+
+  @override
+  String toString() => message;
+}
+
 /// Moves one server file to [destination] (a temp path the runner owns) and
 /// completes once every byte is on disk; throws on failure. With [tier], the
 /// server's transcode of the file at that codec and bitrate instead of the

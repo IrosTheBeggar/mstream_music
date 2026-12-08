@@ -360,6 +360,7 @@
   "libraryCopyStatus": "最終同期 {when} · {files} ファイル · {size}",
   "libraryCopySyncing": "同期中… {done} / {total}",
   "libraryCopyPreparing": "サーバーを確認しています…",
+  "libraryCopyWaitingServer": "サーバーによる一部ファイルの変換を待機中",
   "libraryCopySyncNow": "今すぐ同期",
   "libraryCopyFailed": "{n} 件のファイルが失敗",
   "libraryCopyFailedTitle": "失敗したファイル",

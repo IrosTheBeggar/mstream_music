@@ -408,16 +408,59 @@ class LibraryIndex {
   /// with mixed separators, and the prefix matches below need one form.
   void upsertLocal(LocalFile f) => _exec('''
       INSERT INTO local_files (server, path, quality, local_path, size, mtime, hash,
-        state, origin, verified_at, error)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        state, origin, verified_at, error, tries, failed_as)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (server, path, quality) DO UPDATE SET
         local_path = excluded.local_path, size = excluded.size, mtime = excluded.mtime,
         hash = excluded.hash, state = excluded.state, origin = excluded.origin,
-        verified_at = excluded.verified_at, error = excluded.error
+        verified_at = excluded.verified_at, error = excluded.error,
+        tries = excluded.tries, failed_as = excluded.failed_as
       ''', [
         f.server, f.path, f.quality, p.normalize(f.localPath), f.size, f.mtime,
-        f.hash, f.state, f.origin, f.verifiedAt, f.error,
+        f.hash, f.state, f.origin, f.verifiedAt, f.error, f.tries, f.failedAs,
       ]);
+
+  /// Adds one failed run to each of [missed] — a copy by its path and
+  /// quality, with the server's file as it was when its fetch failed
+  /// ([RemoteTrack.version]). A copy that failed before as that same file
+  /// counts one more; one that failed as another, or was already given up
+  /// on and failed its second chance, starts over at one. Whatever row is
+  /// there carries the count: a failed one, or the copy a replace did not
+  /// get to replace.
+  void countFailures(String server,
+      Iterable<({String path, String quality, String version})> missed,
+      {required int giveUpAfter}) {
+    final count = _db.prepare('''
+      UPDATE local_files SET
+        tries = CASE WHEN failed_as = ? AND tries < ? THEN tries + 1 ELSE 1 END,
+        failed_as = ?
+      WHERE server = ? AND path = ? AND quality = ?''');
+    try {
+      inBatches(
+          missed,
+          (m) => count.execute(
+              [m.version, giveUpAfter, m.version, server, m.path, m.quality]));
+    } finally {
+      count.close();
+    }
+  }
+
+  /// Lets the copies in [files] start over: the failed runs counted against
+  /// each ([LocalFile.tries]) are forgotten, so it is asked for again until
+  /// that many more have failed. What a run the user asked for by hand does
+  /// for the copies that had been given up on — written here, before any
+  /// transfer, so the try is theirs even when that run cannot make it (its
+  /// transfers held back for Wi-Fi, the server with no room to transcode,
+  /// a stop).
+  void forgive(String server, Iterable<({String path, String quality})> files) {
+    final clear = _db.prepare(
+        'UPDATE local_files SET tries = 0 WHERE server = ? AND path = ? AND quality = ?');
+    try {
+      inBatches(files, (f) => clear.execute([server, f.path, f.quality]));
+    } finally {
+      clear.close();
+    }
+  }
 
   /// Batched [upsertLocal] in one transaction.
   void upsertLocals(Iterable<LocalFile> files) {

@@ -58,6 +58,12 @@ class MirrorStatus {
   /// it is not); 0 when nothing is waiting.
   final int waiting;
 
+  /// Transcodes the last run left for a later one: the server had no room
+  /// to convert them (its queue for such work was full), or cannot convert
+  /// at all right now. Not failures — the copy of each that was here still
+  /// is — and 0 when nothing is waiting.
+  final int deferred;
+
   const MirrorStatus({
     required this.running,
     required this.progress,
@@ -66,6 +72,7 @@ class MirrorStatus {
     required this.bytes,
     required this.failed,
     this.waiting = 0,
+    this.deferred = 0,
   });
 }
 
@@ -146,6 +153,19 @@ class MirrorManager {
   /// [onConnectivityChanged] starts a run for when Wi-Fi arrives.
   final Map<String, int> _waiting = {};
 
+  /// Transcodes the last run of a server left for a later one because the
+  /// server could not take them ([MirrorStatus.deferred]). Only shown: the
+  /// next run, whatever starts it, asks for them again.
+  final Map<String, int> _deferred = {};
+
+  /// Servers whose user asked for a run ("Sync now") that no run has gone
+  /// its course for yet. Such a run lets the files that were given up on
+  /// start over — in the index, as it plans, so the try is theirs whether
+  /// or not it gets to their transfers. Where it did not get that far
+  /// (stopped for a change of rules, the server out of reach), the next
+  /// run owes them that, whatever starts it.
+  final Set<String> _retryOwed = {};
+
   /// Servers whose run under way hands transfers to the system under
   /// Wi-Fi only — the runs a loss of Wi-Fi has to stop.
   final Set<String> _gated = {};
@@ -171,8 +191,11 @@ class MirrorManager {
   /// under way when a newer one arrived does not write over it.
   final Map<String, int> _statsSeq = {};
 
-  /// The transfers in flight, by task id, with the server they are for.
-  final Map<String, ({String server, Completer<void> done})> _tasks = {};
+  /// The transfers in flight, by task id, with the server they are for —
+  /// and whether one is a bulk transcode, whose 503 means "no room now"
+  /// ([onTaskUpdate]).
+  final Map<String, ({String server, Completer<void> done, bool bulk})>
+      _tasks = {};
   Timer? _bootTimer;
   Timer? _periodicTimer;
   StreamSubscription<MigrationProgress?>? _migrationSub;
@@ -195,6 +218,11 @@ class MirrorManager {
   Future<bool> Function() wifiTransport = onWifiTransport;
   @visibleForTesting
   bool mobile = Platform.isAndroid || Platform.isIOS;
+
+  /// Whether the player here is AVPlayer, which decodes less than the
+  /// others: what it cannot play is kept as a stand-in ([deviceFor]).
+  @visibleForTesting
+  bool ios = Platform.isIOS;
   /// What a run asks this isolate for; null = the server's own clients.
   @visibleForTesting
   MirrorClients Function(Server s, Directory dir)? clientsFor;
@@ -209,6 +237,24 @@ class MirrorManager {
   /// The engine's downloader for [s], over background_downloader.
   @visibleForTesting
   Downloader downloaderFor(Server s) => _MirrorDownloader(s, this);
+
+  /// How long the downloader waits on a silent server before it fails a
+  /// request. Its own default is a minute — exactly as long as a server
+  /// holds a bulk transcode it has no slot for before it answers 503. The
+  /// downloader starts counting a moment before the server does, so its
+  /// minute ends first: the answer that says "busy, not broken" is never
+  /// read, and the file is failed instead (or, on iOS, asked for again by
+  /// the system without the app hearing of it). Ninety seconds lets that
+  /// answer arrive. It is the downloader's one timeout, for every transfer
+  /// the app makes, so it stays as close to the default as that allows;
+  /// [DownloadManager.initDownloader] sets it, before the downloader's
+  /// first use.
+  ///
+  /// A reverse proxy with a timeout of its own of a minute (nginx's
+  /// default) still answers first, with a 504: that one is the server's
+  /// to fix, by answering sooner. A 504 is not taken for "busy" here — so
+  /// is a transcode that never starts, at every run.
+  static const Duration kBulkRequestTimeout = Duration(seconds: 90);
 
   Future<void> init() async {
     if (_index == null) return;
@@ -350,9 +396,12 @@ class MirrorManager {
       (_index?.subscriptionsFor(s.localname) ?? const []).any((r) => r.enabled);
 
   /// Every quality the engine can keep: the original files, then the
-  /// transcode tiers (`<codec>-<kbps>`) worth a phone's storage.
+  /// transcode tiers (`<codec>-<kbps>`) worth a phone's storage. The two
+  /// highest MP3 rates are a newer server's (mStream 6.33).
   static const List<String> allQualities = [
     Quality.original,
+    'mp3-320',
+    'mp3-256',
     'mp3-192',
     'mp3-128',
     'opus-128',
@@ -361,18 +410,62 @@ class MirrorManager {
     'aac-128',
   ];
 
-  /// The qualities [setKeepQuality] offers on this device — see
+  /// The qualities [setKeepQuality] offers for [s] on this device — see
   /// [qualitiesFor].
-  static List<String> get qualities => qualitiesFor(isIOS: Platform.isIOS);
+  static List<String> qualitiesOf(Server s) =>
+      qualitiesFor(isIOS: Platform.isIOS, server: s);
 
-  /// [allQualities] without the tiers the platform's player cannot decode:
-  /// an Opus tier is an Ogg file, which AVPlayer — iOS's only audio engine
-  /// — does not play, so a copy kept in one would be chosen over the stream
-  /// and then fail. Pure; unit-tested.
-  static List<String> qualitiesFor({required bool isIOS}) => [
+  /// [allQualities] without the tiers the platform's player cannot decode —
+  /// an Opus tier is an Ogg file, which AVPlayer, iOS's only audio engine,
+  /// does not play, so a copy kept in one would be chosen over the stream
+  /// and then fail — and without the rates [server] does not take: asked
+  /// for one, it would answer with its default rate and say nothing. Pure;
+  /// unit-tested.
+  static List<String> qualitiesFor({required bool isIOS, Server? server}) => [
         for (final q in allQualities)
-          if (tierPlayable(q, isIOS: isIOS)) q
+          if (tierPlayable(q, isIOS: isIOS) && _taken(q, server)) q
       ];
+
+  static bool _taken(String quality, Server? server) {
+    final tier = Tier.parse(quality);
+    if (tier == null) return true;
+    return server?.transcodes(tier.codec, tier.kbps) ??
+        const {64, 96, 128, 192}.contains(tier.kbps);
+  }
+
+  /// The quality kept in place of [kept] on a server that does not make it:
+  /// of the ones offered for [s] ([qualitiesFor]), the best rate of the
+  /// same codec at or below it, else the lowest above — and the original
+  /// files where the server makes nothing of that codec. Pure; unit-tested.
+  static String closestQuality(Server s, Tier kept, {required bool isIOS}) {
+    final same = [
+      for (final q in qualitiesFor(isIOS: isIOS, server: s))
+        if (Tier.parse(q) case final t? when t.codec == kept.codec) t
+    ]..sort((a, b) => b.kbps.compareTo(a.kbps));
+    for (final t in same) {
+      if (t.kbps <= kept.kbps) return t.id;
+    }
+    return same.isEmpty ? Quality.original : same.last.id;
+  }
+
+  /// What the player on this device can decode, and what is kept in place
+  /// of a file it cannot — the engine's [DeviceProfile] for [s].
+  ///
+  /// Only AVPlayer leaves anything out ([avPlayerUnplayable]: Ogg, Opus,
+  /// WMA, APE…). A copy of such a file is of no use on an iPhone: the app
+  /// streams a transcode of it instead, and offline has nothing to play.
+  /// So its stand-in is kept — an MP3 at the best rate the server makes —
+  /// and only that. Pure; unit-tested.
+  static DeviceProfile deviceFor(Server s, {required bool isIOS}) {
+    if (!isIOS) return DeviceProfile.any;
+    // Where the server makes no MP3 at any of these (a fork that lists
+    // other codecs only), there is nothing to stand in: the file is kept
+    // as it is, as it was before there were stand-ins.
+    final kbps = const [320, 256, 192].where((k) => s.transcodes('mp3', k));
+    return DeviceProfile(
+        unplayable: avPlayerUnplayable,
+        standIn: kbps.isEmpty ? null : 'mp3-${kbps.first}');
+  }
 
   /// Keeps the entity rules — albums, artists, playlists and the rated rule
   /// — at [quality], the original files or a transcode tier, re-keying the
@@ -477,6 +570,8 @@ class MirrorManager {
     if (!_running.contains(name)) return;
     _again.remove(name);
     _waiting.remove(name);
+    _deferred.remove(name);
+    _retryOwed.remove(name);
     _cancelRequested.add(name);
     _cancelTransfers(name);
   }
@@ -505,6 +600,8 @@ class MirrorManager {
     await stop(s);
     _again.remove(name);
     _waiting.remove(name);
+    _deferred.remove(name);
+    _retryOwed.remove(name);
     _tunnelRefused.remove(name);
     _stats.remove(name);
     _status.add({..._status.value}..remove(name));
@@ -679,11 +776,29 @@ class MirrorManager {
       _rekeyRules(ix, s, Quality.original);
       unawaited(ServerManager().writeServerFile());
     }
+    // A kept rate this server does not take (chosen on a newer one): asked
+    // for, it would answer with its default rate and say nothing. The
+    // closest quality it does take is kept instead ([closestQuality]). Not
+    // judged while the server cannot transcode at all — its ffmpeg still
+    // starting, say: no transcode is asked of it then, and what it takes
+    // is as it was when it last could.
+    final kept = Tier.parse(s.mirrorQuality);
+    if (kept != null &&
+        s.transcodeAvailable != false &&
+        !s.transcodes(kept.codec, kept.kbps)) {
+      final next = closestQuality(s, kept, isIOS: ios);
+      appLog('[mirror] $name: this server makes no ${s.mirrorQuality} — '
+          'keeping ${next == Quality.original ? 'the original files' : next} instead');
+      s.mirrorQuality = next;
+      _rekeyRules(ix, s, next);
+      unawaited(ServerManager().writeServerFile());
+    }
     // Claimed before the first await, so two calls in one turn cannot both
     // get past the check above.
     _running.add(name);
     _cancelRequested.remove(name);
     _again.remove(name);
+    if (trigger == 'manual') _retryOwed.add(name);
     _publish(name);
     final began = DateTime.now().millisecondsSinceEpoch;
     final ended = Completer<void>();
@@ -750,7 +865,16 @@ class MirrorManager {
           retentionDays: s.mirrorRetentionDays,
           // The system's own hold only where the link is Wi-Fi itself.
           wifiOnly: wifiOnly && transfers && await wifiTransport(),
-          transfers: transfers);
+          transfers: transfers,
+          // What this device cannot play is kept as a stand-in.
+          device: deviceFor(s, isIOS: ios),
+          // A server without ffmpeg is asked for no transcode: what needs
+          // one waits for it.
+          transcodes: s.transcodeAvailable != false,
+          // As many at once as the server runs of such work.
+          transcodeConcurrency: s.transcodeBulk,
+          // A run the user asked for lets what was given up on start over.
+          retryGivenUp: _retryOwed.contains(name));
       // The run itself — the index work, the planning, the checks of what
       // landed — happens on a worker with its own connection to the index;
       // it asks this isolate for the requests and the transfers, and tells
@@ -791,10 +915,31 @@ class MirrorManager {
       } else if (run.error == null && !_cancelRequested.contains(name)) {
         _waiting.remove(name);
       }
+      // What the user asked for is done once a run has gone its course:
+      // it planned, and so let the given-up files start over. Not one that
+      // failed or was stopped (for a change of rules, say), which may not
+      // have got that far — the run that follows does it then. Held-back
+      // transfers do not keep it owed: what was let off stays let off
+      // until it has failed its three runs again.
+      if (run.error == null && !_cancelRequested.contains(name)) {
+        _retryOwed.remove(name);
+      }
+      // The same for what the server had no room to transcode: a run that
+      // got through says how much of it is left; one that failed, or was
+      // stopped — where the stop, not the server, is why files are missing
+      // — says nothing.
+      if (!_cancelRequested.contains(name)) {
+        if (run.deferred > 0) {
+          _deferred[name] = run.deferred;
+        } else if (run.error == null) {
+          _deferred.remove(name);
+        }
+      }
       appLog('[mirror] $name: ${run.error ?? 'ok'} — ${run.downloaded} new, '
           '${run.replaced} replaced, ${run.renamed} renamed, ${run.trashed} '
           'trashed, ${run.failed} failed, ${run.unchanged} unchanged'
-          '${run.pending > 0 ? ', ${run.pending} waiting for Wi-Fi' : ''}');
+          '${run.pending > 0 ? ', ${run.pending} waiting for Wi-Fi' : ''}'
+          '${run.deferred > 0 ? ', ${run.deferred} left for later (the server has no room to transcode them now)' : ''}');
       return run;
     } catch (e) {
       appLog('[mirror] $name: run crashed: $e');
@@ -882,6 +1027,7 @@ class MirrorManager {
       bytes: stats?.bytes ?? 0,
       failed: stats?.failed ?? 0,
       waiting: _waiting[server] ?? 0,
+      deferred: _deferred[server] ?? 0,
     );
     _status.add({..._status.value, server: st});
     if (stats == null) return;
@@ -893,6 +1039,7 @@ class MirrorManager {
 
   // ── downloader plumbing ───────────────────────────────────────────────
 
+
   /// Terminal status of a mirror-group task → the completer its
   /// [_MirrorDownloader.download] call is waiting on.
   void onTaskUpdate(TaskUpdate u) {
@@ -903,6 +1050,23 @@ class MirrorManager {
       case TaskStatus.complete:
         done.complete();
       case TaskStatus.failed:
+        // A bulk transcode the server had no room for, after the
+        // downloader's own retries: not this file's failure. The run
+        // leaves the transcodes for a later one. The server says so with
+        // a 503 — at once when its queue for such work is full, and after
+        // holding the request for a minute when no slot came free
+        // ([kBulkRequestTimeout] is what lets that second answer arrive).
+        // Only its own word counts: a request that timed out is not taken
+        // for it — a transcode too long for the system's limit on a task,
+        // or one that stalls, times out at every run, and read as a busy
+        // server it would hold back every transcode behind it for good.
+        final x = u.exception;
+        final status = u.responseStatusCode ??
+            (x is TaskHttpException ? x.httpResponseCode : null);
+        if (status == 503 && (_tasks[u.task.taskId]?.bulk ?? false)) {
+          done.completeError(const ServerBusy());
+          break;
+        }
         done.completeError(StateError(
             'download failed: ${u.exception?.description ?? 'unknown error'}'));
       case TaskStatus.notFound:
@@ -1125,13 +1289,15 @@ class _MirrorDownloader implements Downloader {
   @override
   Future<void> download(String path, String destination,
       {bool requiresWiFi = false, Tier? tier, int? modified}) async {
+    // A transcode for the copy is bulk work, where the server knows of it.
+    final bulk = tier != null && server.transcodeBulk != null;
     final task = DownloadTask(
       // A tier fetches the server's transcode: chunked, no length, so the
       // task reports no progress — only its end.
       url: tier == null
           ? buildServerDownloadUrl(server, path)
           : buildServerTranscodeUrl(server, path,
-              codec: tier.codec, bitrate: tier.bitrate),
+              codec: tier.codec, bitrate: tier.bitrate, bulk: bulk),
       filename: p.basename(destination),
       baseDirectory: BaseDirectory.root,
       directory: p.dirname(destination),
@@ -1154,7 +1320,7 @@ class _MirrorDownloader implements Downloader {
     // hand-over below is still under way): that error is this call's own,
     // rethrown where it is awaited, not an uncaught one.
     done.future.ignore();
-    manager._tasks[task.taskId] = (server: name, done: done);
+    manager._tasks[task.taskId] = (server: name, done: done, bulk: bulk);
     try {
       if (!await manager.enqueueTask(task)) {
         throw StateError('download task rejected');

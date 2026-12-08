@@ -10,7 +10,7 @@ import '../singletons/transcode.dart';
 /// ExoPlayer (Android) and media_kit (desktop) play them natively, so this
 /// list only matters behind the iOS gate below. Extension-based, matching the
 /// server's file-path-centric model.
-const Set<String> _avPlayerUnplayable = {
+const Set<String> avPlayerUnplayable = {
   'ogg', 'oga', 'opus', 'spx', // Xiph containers (vorbis/opus/speex)
   'wma', // Windows Media
   'ape', 'mpc', 'wv', 'tta', 'shn', // exotic lossless/lossy
@@ -23,7 +23,7 @@ const Set<String> _avPlayerUnplayable = {
 bool avPlayerCanPlay(String path) {
   final dot = path.lastIndexOf('.');
   if (dot < 0) return true;
-  return !_avPlayerUnplayable.contains(path.substring(dot + 1).toLowerCase());
+  return !avPlayerUnplayable.contains(path.substring(dot + 1).toLowerCase());
 }
 
 /// Whether [path] must be transcoded to play on iOS: AVPlayer can't decode
@@ -35,7 +35,7 @@ bool needsIosTranscodeFallback(String path,
   if (!isIOS || transcodeAvailable == false) return false;
   final dot = path.lastIndexOf('.');
   if (dot < 0) return false;
-  return _avPlayerUnplayable.contains(path.substring(dot + 1).toLowerCase());
+  return avPlayerUnplayable.contains(path.substring(dot + 1).toLowerCase());
 }
 
 /// The transcode codec actually sent: iOS pins everything except aac to mp3,
@@ -170,8 +170,12 @@ String buildServerDownloadUrl(Server server, String path) {
 /// ignores the playback transcode setting — the tier is the rule's choice —
 /// and it has no federated form: a peer's `/transcode` is off the federation
 /// allowlist, and those servers never offer a tier.
+///
+/// With [bulk] the request says it is one file of a long job (`bulk=1`,
+/// mStream 6.33+): the server keeps it out of the cache its listeners'
+/// transcodes are served from, and runs only a few such at once.
 String buildServerTranscodeUrl(Server server, String path,
-    {required String codec, required String bitrate}) {
+    {required String codec, required String bitrate, bool bulk = false}) {
   String p = '';
   for (final element in path.split('/')) {
     if (element.isEmpty) continue;
@@ -180,6 +184,7 @@ String buildServerTranscodeUrl(Server server, String path,
   final parts = <String>[
     'codec=$codec',
     'bitrate=$bitrate',
+    if (bulk) 'bulk=1',
     if (server.authToken != null) 'token=${server.authToken!}',
     if (server.localTokenQuery.isNotEmpty) server.localTokenQuery.substring(1),
   ];
