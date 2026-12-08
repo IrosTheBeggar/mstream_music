@@ -14,6 +14,89 @@ dart pub get
 dart test
 ```
 
+## Off the UI isolate (`runMirrorInIsolate`)
+
+A sync run is index work whose cost grows with the library: a manifest page
+is two thousand upserts, planning loads every track and every local-copy
+row, the status line counts rows. `MirrorRunner.run` does all of it on the
+isolate that calls it, which is right for the command line and wrong for an
+app: on the UI isolate each stretch is frames not drawn. Measured with
+`tool/sync_bench.dart` on a 50,000-track index (native build, an M-series
+Mac — a phone is several times slower):
+
+| one run                           | on the caller: longest block / total in blocks over a frame | on a worker |
+| --------------------------------- | ----------------------------------------------------------: | ----------: |
+| first index of the library        | 173 ms / 1,680 ms                                            | 7 ms / 0    |
+| nothing changed (a 304)           | 153 ms / 153 ms                                              | 6 ms / 0    |
+| whole library pinned, no Wi-Fi    | 486 ms / 924 ms                                              | 6 ms / 0    |
+| whole library kept, nothing to do | 459 ms / 668 ms                                              | 7 ms / 0    |
+| one more album pinned (a tap)     | 463 ms / 668 ms                                              | 9 ms / 0    |
+| library changed (re-walk)         | 463 ms / 2,329 ms                                            | 8 ms / 0    |
+
+`runMirrorInIsolate` is the same run on a worker isolate:
+
+- **The run is not split.** The worker builds an ordinary `MirrorRunner`
+  over its **own connection** to the index file (WAL: the caller's
+  connection keeps reading meanwhile) and runs it start to end — the
+  manifest walk and its JSON, the reconcile against the disk, the planning,
+  the hashing of what landed, every row it writes.
+- **What cannot leave the caller is asked for over a port**, one message
+  per request: the manifest, the lists and the covers (the caller's
+  sessions, tunnels and certificates), the downloader (the system's queue),
+  the free-space probe and the name check (platform calls). Their errors
+  cross as text, so a failed file's recorded reason reads the same.
+- **Progress comes back as events; a stop is passed on.** `isCancelled` is
+  read on the caller — with every request and answer, after every progress
+  event and every 50 ms — and sent once it turns true. A transfer cannot
+  start after a stop (it has to be asked for on the caller, which refuses
+  it then); a step the worker does alone can begin for that moment longer.
+- **The numbers a status line shows come from the worker too**: `report`
+  is a top-level function run against the worker's connection during the
+  transfers (at most once a second) and once at the end, before the run is
+  handed back. `IsolateIndexWork` does the same for a one-off (app start).
+
+Two connections bring two things a single one never had to think about:
+
+- **A write on one waits for a write on the other** — and SQLite does not
+  hand the lock to whoever waited longest. A connection that commits and
+  begins again has it back within microseconds, while one that waits the
+  way `busy_timeout` does (pauses growing to 100 ms) can find it taken for
+  as long as that goes on: measured, a tap's write waited over a second
+  behind 50,000 upserts that were already split into batches. So the
+  index does its own waiting, a millisecond apart (`_patiently`), and
+  every bulk write goes through `inBatches`: at most 500 rows and 40 ms
+  to a transaction, and a 4 ms pause between two of them. The one waiting
+  gets in at the first pause — after one batch: with the caller writing
+  every 4 ms throughout a run (`--taps`), its slowest write waited 45 ms
+  (a batch in which the search index merged), and under 2 ms outside the
+  manifest walk. Most runs take the lock for hardly anything anyway: what the
+  server dropped is found with a read, the reconcile writes only the rows
+  that are off, and a rule's required-by edges are written by difference.
+- **Reads are no longer one moment.** On one isolate nothing could change
+  between reading a rule and reading the playlist it names; a worker's
+  queries each see what is committed when they run. A playlist renamed in
+  between (the rule is renamed with it) would expand to nothing and send
+  its files to the trash. So everything a plan is made from — tracks,
+  local copies, rules and what each rule names — is read in one
+  `snapshot`, and a rule's edges are only written while its id still is
+  that rule (an id is handed out again once its rule is removed).
+
+`LibraryIndex.bulkTrace` records every call on a connection whose cost
+grows with the library. The tests switch it on for the caller's connection
+and expect it to stay empty through a run — the check that this work does
+not drift back onto the UI isolate.
+
+```
+dart run tool/sync_bench.dart 50000            # the run on a worker; blocks are the caller's
+dart run tool/sync_bench.dart --inline 50000   # the run on the caller
+dart run tool/sync_bench.dart --taps 50000     # on a worker, the caller writing all along
+```
+
+Still on the caller's isolate, by design: the single reads and writes a tap
+makes (a rule, a download recorded), the offline browser's list queries
+(tens of milliseconds at this size), and `removeServer` (one transaction,
+about 0.4 s here at 50,000 tracks).
+
 ## Headless copy (`mstream_mirror`)
 
 The same engine from the command line, for a NAS, a desktop without the app

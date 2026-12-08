@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -68,10 +69,55 @@ class MirrorStatus {
   });
 }
 
+/// The parts of a run that stay on this isolate while the run itself is on a
+/// worker (see [MirrorManager.sync]): the network, with the app's sessions
+/// and tunnels, the system's download queue and the platform's probes.
+typedef MirrorClients = ({
+  ManifestClient manifest,
+  Downloader downloader,
+  LibraryListsClient? lists,
+  ArtClient? art,
+  Future<int?> Function(String dir)? freeSpace,
+  Future<String?> Function(String root, String relativeName)? nameProblem,
+});
+
+/// What a status shows of a server's copy that only the index knows.
+typedef CopyStats = ({
+  SyncRun? lastRun,
+  int files,
+  int bytes,
+  int failed,
+  Set<String> tiers,
+});
+
+/// [CopyStats] for [server]. Every number is a count over all its
+/// local-copy rows — tens of milliseconds on a large library — so this is
+/// never called on the isolate that draws: a run's worker calls it against
+/// its own connection, and so does a one-off worker when there is no run.
+/// Top-level so that it can be handed to either.
+CopyStats readCopyStats(LibraryIndex ix, String server) => (
+      lastRun: ix.lastRun(server),
+      files: ix.localCount(server,
+          origin: LocalOrigin.mirror, state: LocalState.ok),
+      bytes: ix.localBytes(server, origin: LocalOrigin.mirror),
+      failed: ix.localCount(server, state: LocalState.failed),
+      tiers: ix.qualities(server).toSet(),
+    );
+
+/// [readCopyStats] of each of [servers], over one connection.
+Map<String, CopyStats> readCopyStatsOf(LibraryIndex ix, List<String> servers) =>
+    {for (final s in servers) s: readCopyStats(ix, s)};
+
 /// Runs the mirror engine for every server with a "keep a full copy" rule:
 /// once shortly after boot, every six hours while the app is open, and on
 /// demand. One run per server at a time. Also owns the plumbing between the
 /// engine's [Downloader] and background_downloader.
+///
+/// A run does its work on a worker isolate with a connection of its own to
+/// the index ([runMirrorInIsolate]): walking a manifest of tens of thousands
+/// of tracks, planning over every row and hashing what lands would each
+/// freeze the UI for a noticeable moment here. This isolate keeps what only
+/// it can do — the requests, the download queue, progress, stopping.
 ///
 /// A3 of BACKUP_SYNC_IMPLEMENTATION.md. Nothing here runs without the index
 /// (see LibraryIndexManager) or on a server without the `sync` flag.
@@ -116,6 +162,15 @@ class MirrorManager {
   /// The run under way per server, for [stop] to wait on.
   final Map<String, Future<void>> _runs = {};
 
+  /// The numbers of each server's copy as last read from the index — by a
+  /// run's worker, or by [refreshStatus] — which is all [_publish] shows of
+  /// it.
+  final Map<String, CopyStats> _stats = {};
+
+  /// Counts the reports of [_stats] per server, so a read that was already
+  /// under way when a newer one arrived does not write over it.
+  final Map<String, int> _statsSeq = {};
+
   /// The transfers in flight, by task id, with the server they are for.
   final Map<String, ({String server, Completer<void> done})> _tasks = {};
   Timer? _bootTimer;
@@ -140,8 +195,9 @@ class MirrorManager {
   Future<bool> Function() wifiTransport = onWifiTransport;
   @visibleForTesting
   bool mobile = Platform.isAndroid || Platform.isIOS;
+  /// What a run asks this isolate for; null = the server's own clients.
   @visibleForTesting
-  MirrorRunner Function(Server s, LibraryIndex index, Directory dir)? runnerFor;
+  MirrorClients Function(Server s, Directory dir)? clientsFor;
   @visibleForTesting
   Future<void> Function(List<String> taskIds) cancelTasks = (ids) async {
     await FileDownloader().cancelTasksWithIds(ids);
@@ -156,6 +212,10 @@ class MirrorManager {
 
   Future<void> init() async {
     if (_index == null) return;
+    // First what playback is waiting for: the tiers each server has copies
+    // in ([Server.mirrorTiers]) come with the numbers for the status.
+    await ServerManager().ensureLoaded();
+    await refreshStatus([for (final s in ServerManager().serverList) s.localname]);
     // Transfers left over from a previous process would complete into a temp
     // tree nobody is waiting on; the next run re-plans them anyway.
     try {
@@ -180,9 +240,39 @@ class MirrorManager {
             () => unawaited(syncAll(trigger: 'storage')));
       }
     });
-    await ServerManager().ensureLoaded();
-    for (final s in ServerManager().serverList) {
-      _publish(s.localname);
+  }
+
+  /// Reads the [CopyStats] of [servers] from the index — on one worker, with
+  /// a connection of its own — and publishes each one's status with them:
+  /// for when no run is there to report them (app start).
+  @visibleForTesting
+  Future<void> refreshStatus(Iterable<String> servers) async {
+    final names = servers.toSet().toList();
+    final path = LibraryIndexManager().path;
+    if (path == null || names.isEmpty) return;
+    final seq = {for (final n in names) n: _statsSeq[n] ?? 0};
+    Map<String, CopyStats> read = const {};
+    try {
+      read = await IsolateIndexWork(path).call(readCopyStatsOf, names);
+    } catch (e) {
+      appLog('[mirror] reading the copies\' numbers on a worker failed: $e');
+      // Here, then, for once: without them playback would not know of the
+      // transcoded copies until a run reports — which, offline, is never.
+      try {
+        final ix = _index;
+        if (ix != null) read = readCopyStatsOf(ix, names);
+      } catch (e) {
+        appLog('[mirror] reading the copies\' numbers failed: $e');
+      }
+    }
+    for (final name in names) {
+      // Removed while its numbers were being read: nothing is kept of them,
+      // and no status comes back.
+      if (!ServerManager().serverList.any((s) => s.localname == name)) continue;
+      final st = read[name];
+      // A run that reported meanwhile knows better.
+      if (st != null && (_statsSeq[name] ?? 0) == seq[name]) _stats[name] = st;
+      _publish(name);
     }
   }
 
@@ -237,18 +327,21 @@ class MirrorManager {
   void setRatedThreshold(Server s, int? min) {
     final ix = _index;
     if (ix == null) return;
-    for (final r in ix.subscriptionsFor(s.localname)) {
-      if (r.kind == RuleKind.rated && r.id != null) {
-        ix.removeSubscription(r.id!);
+    // One commit — see [_rekeyRules].
+    ix.transaction(() {
+      for (final r in ix.subscriptionsFor(s.localname)) {
+        if (r.kind == RuleKind.rated && r.id != null) {
+          ix.removeSubscription(r.id!);
+        }
       }
-    }
-    if (min != null) {
-      ix.addSubscription(Subscription(
-          server: s.localname,
-          kind: RuleKind.rated,
-          key: '$min',
-          quality: s.mirrorQuality));
-    }
+      if (min != null) {
+        ix.addSubscription(Subscription(
+            server: s.localname,
+            kind: RuleKind.rated,
+            key: '$min',
+            quality: s.mirrorQuality));
+      }
+    });
     _publish(s.localname);
     unawaited(sync(s, trigger: 'rule'));
   }
@@ -302,20 +395,29 @@ class MirrorManager {
 
   /// Moves every entity rule of [s] to [quality]; whole-library rules stay
   /// the originals.
-  void _rekeyRules(LibraryIndex ix, Server s, String quality) {
-    for (final r in ix.subscriptionsFor(s.localname)) {
-      if (r.kind == RuleKind.library || r.quality == quality || r.id == null) {
-        continue;
-      }
-      ix.removeSubscription(r.id!);
-      ix.addSubscription(Subscription(
-          server: s.localname,
-          kind: r.kind,
-          key: r.key,
-          quality: quality,
-          wifiOnly: r.wifiOnly));
-    }
-  }
+  ///
+  /// As ONE commit. A run reads the rules through a connection of its own,
+  /// on its worker: between a rule's removal and its successor's arrival it
+  /// would find neither, and let go of every copy only that rule keeps —
+  /// with nothing to hold them back, since no rule wants those tracks at
+  /// any quality in that state.
+  void _rekeyRules(LibraryIndex ix, Server s, String quality) =>
+      ix.transaction(() {
+        for (final r in ix.subscriptionsFor(s.localname)) {
+          if (r.kind == RuleKind.library ||
+              r.quality == quality ||
+              r.id == null) {
+            continue;
+          }
+          ix.removeSubscription(r.id!);
+          ix.addSubscription(Subscription(
+              server: s.localname,
+              kind: r.kind,
+              key: r.key,
+              quality: quality,
+              wifiOnly: r.wifiOnly));
+        }
+      });
 
   /// Adds or removes the whole-library rule for [vpath] and syncs right away:
   /// on, so the copy starts filling; off, so the files no rule wants any more
@@ -383,7 +485,8 @@ class MirrorManager {
   /// move the files it writes (a storage-location change). Bounded: a run
   /// in the middle of a request to the server ends when that request does,
   /// which can take a minute; from the cancel on it starts no transfer and
-  /// moves no file, so past [wait] the caller may go ahead.
+  /// — once the stop has reached its worker, a fraction of a second later
+  /// — moves no file, so past [wait] the caller may go ahead.
   Future<void> stop(Server s, {Duration? wait}) async {
     cancel(s);
     await _runs[s.localname]?.timeout(wait ?? stopWait, onTimeout: () {});
@@ -403,6 +506,7 @@ class MirrorManager {
     _again.remove(name);
     _waiting.remove(name);
     _tunnelRefused.remove(name);
+    _stats.remove(name);
     _status.add({..._status.value}..remove(name));
   }
 
@@ -541,8 +645,9 @@ class MirrorManager {
   /// stops, and a new one plans from them as they are now.
   Future<SyncRun?> sync(Server s, {String trigger = 'manual'}) async {
     final ix = _index;
+    final indexPath = LibraryIndexManager().path;
     final name = s.localname;
-    if (ix == null) return null;
+    if (ix == null || indexPath == null) return null;
     if (s.syncAvailable != true || s.isFederated) {
       appLog('[mirror] $name: server has no sync manifest');
       return null;
@@ -580,6 +685,7 @@ class MirrorManager {
     _cancelRequested.remove(name);
     _again.remove(name);
     _publish(name);
+    final began = DateTime.now().millisecondsSinceEpoch;
     final ended = Completer<void>();
     _runs[name] = ended.future;
     var holdsTunnel = false;
@@ -638,16 +744,38 @@ class MirrorManager {
       final wifiOnly = s.mirrorWifiOnly && mobile;
       final transfers = !wifiOnly || await onWifi();
       if (wifiOnly && transfers) _gated.add(name);
-      final runner = runnerFor?.call(s, ix, dir) ?? _runnerFor(s, ix, dir);
+      final clients = clientsFor?.call(s, dir) ?? _clientsFor(s, dir);
       final cfg = MirrorConfig.under(dir.path, name,
           artRoot: ArtCache().dirFor(name),
           retentionDays: s.mirrorRetentionDays,
           // The system's own hold only where the link is Wi-Fi itself.
           wifiOnly: wifiOnly && transfers && await wifiTransport(),
           transfers: transfers);
-      final run = await runner.run(cfg,
+      // The run itself — the index work, the planning, the checks of what
+      // landed — happens on a worker with its own connection to the index;
+      // it asks this isolate for the requests and the transfers, and tells
+      // it how far it is and what the copy's numbers are now.
+      final run = await runMirrorInIsolate(
+          indexPath: indexPath,
+          config: cfg,
+          manifest: clients.manifest,
+          downloader: clients.downloader,
+          lists: clients.lists,
+          art: clients.art,
+          freeSpace: clients.freeSpace,
+          nameProblem: clients.nameProblem,
           trigger: trigger,
-          onProgress: (pr) => _publish(name, progress: pr),
+          report: readCopyStats,
+          // Nothing more is kept or shown of a server removed meanwhile
+          // (see [forget]): its run is only winding down.
+          onReport: (st) {
+            if (_gone.contains(name)) return;
+            _stats[name] = st;
+            _statsSeq[name] = (_statsSeq[name] ?? 0) + 1;
+          },
+          onProgress: (pr) {
+            if (!_gone.contains(name)) _publish(name, progress: pr);
+          },
           isCancelled: () => _cancelRequested.contains(name));
       // What is left for Wi-Fi is what a run that got through says is left.
       // One that was stopped, or that failed before it could plan (the
@@ -670,6 +798,24 @@ class MirrorManager {
       return run;
     } catch (e) {
       appLog('[mirror] $name: run crashed: $e');
+      // Nobody is waiting on its transfers any more.
+      _cancelTransfers(name);
+      // A run that ends like this — its worker would not start, or died —
+      // has left no record of itself, and the status would go on showing
+      // the run before it as if nothing had happened. It gets one here.
+      if (!_gone.contains(name)) {
+        try {
+          ix.recordRun(SyncRun(
+              server: name,
+              started: began,
+              finished: DateTime.now().millisecondsSinceEpoch,
+              trigger: trigger,
+              error: '$e'));
+        } catch (e) {
+          appLog('[mirror] $name: recording the failed run failed: $e');
+        }
+        unawaited(refreshStatus([name]));
+      }
       return null;
     } finally {
       if (holdsTunnel) ServerManager().releaseTunnel(s, reason: 'mirror');
@@ -684,8 +830,11 @@ class MirrorManager {
         // configured again already, whose rows these would be — and there
         // is no status left to publish for it.
         _again.remove(name);
+        _stats.remove(name);
         if (!ServerManager().serverList.any((o) => o.localname == name)) {
           LibraryIndexManager().removeServer(name);
+        } else {
+          unawaited(refreshStatus([name]));
         }
       } else {
         await ArtCache().reload(name);
@@ -701,8 +850,7 @@ class MirrorManager {
     }
   }
 
-  MirrorRunner _runnerFor(Server s, LibraryIndex ix, Directory dir) =>
-      MirrorRunner(
+  MirrorClients _clientsFor(Server s, Directory dir) => (
         // The engine's preflight refuses a run the volume cannot hold (plus
         // 64 MiB headroom); the probe is the same StatFs call the storage
         // migration uses.
@@ -714,31 +862,32 @@ class MirrorManager {
             hasFatIllegalChars(name) && await isFatLikeDir(dir.path)
                 ? 'this storage cannot hold a file named "${p.basename(name)}"'
                 : null,
-        index: ix,
         manifest: ServerManifestClient(s),
         downloader: downloaderFor(s),
         lists: ServerListsClient(s),
         art: ServerArtClient(s),
       );
 
+  /// Publishes [server]'s status: what this isolate knows of its run, and
+  /// the numbers of its copy as they were last read ([_stats]) — never read
+  /// here, where the counting would hold up the UI on every progress event.
   void _publish(String server, {MirrorProgress? progress}) {
-    final ix = _index;
-    if (ix == null) return;
+    if (_index == null) return;
+    final stats = _stats[server];
     final st = MirrorStatus(
       running: _running.contains(server),
       progress: progress,
-      lastRun: ix.lastRun(server),
-      files: ix.localCount(server,
-          origin: LocalOrigin.mirror, state: LocalState.ok),
-      bytes: ix.localBytes(server, origin: LocalOrigin.mirror),
-      failed: ix.localCount(server, state: LocalState.failed),
+      lastRun: stats?.lastRun,
+      files: stats?.files ?? 0,
+      bytes: stats?.bytes ?? 0,
+      failed: stats?.failed ?? 0,
       waiting: _waiting[server] ?? 0,
     );
     _status.add({..._status.value, server: st});
+    if (stats == null) return;
     // What playback may fall back to — see localCopyCandidates.
-    final tiers = ix.qualities(server).toSet();
     for (final s in ServerManager().serverList) {
-      if (s.localname == server) s.mirrorTiers = tiers;
+      if (s.localname == server) s.mirrorTiers = stats.tiers;
     }
   }
 
@@ -770,16 +919,19 @@ class MirrorManager {
 /// iroh loopback), with the JWT in the header and `If-None-Match` for the
 /// 304 fast path. Its own client: it must never touch the browser's loading
 /// bar the way makeServerCall does.
-class ServerManifestClient implements ManifestClient {
+///
+/// A run asks for the page as it came ([fetchPageBody]) and parses it on
+/// its worker: a page of two thousand tracks is a megabyte of JSON.
+class ServerManifestClient implements ManifestBodyClient {
   final Server server;
   final http.Client Function() _newClient;
 
   ServerManifestClient(this.server, {http.Client Function()? client})
       : _newClient = client ?? http.Client.new;
 
-  @override
-  Future<ManifestPage?> fetchPage(
-      {int? cursor, int limit = 2000, String? ifNoneMatch}) async {
+  /// The response to one page request; null for a 304.
+  Future<http.Response?> _request(
+      {int? cursor, required int limit, String? ifNoneMatch}) async {
     final client = _newClient();
     final headers = {
       'Content-Type': 'application/json',
@@ -796,12 +948,27 @@ class ServerManifestClient implements ManifestClient {
       if (res.statusCode != 200) {
         throw HttpException('manifest: HTTP ${res.statusCode}');
       }
-      final body = await decodeJsonBody(res.body);
-      return ManifestPage.fromJson((body as Map).cast<String, dynamic>());
+      return res;
     } finally {
       client.close();
     }
   }
+
+  @override
+  Future<ManifestPage?> fetchPage(
+      {int? cursor, int limit = 2000, String? ifNoneMatch}) async {
+    final res = await _request(
+        cursor: cursor, limit: limit, ifNoneMatch: ifNoneMatch);
+    if (res == null) return null;
+    final body = await decodeJsonBody(res.body);
+    return ManifestPage.fromJson((body as Map).cast<String, dynamic>());
+  }
+
+  @override
+  Future<Uint8List?> fetchPageBody(
+          {int? cursor, int limit = 2000, String? ifNoneMatch}) async =>
+      (await _request(cursor: cursor, limit: limit, ifNoneMatch: ifNoneMatch))
+          ?.bodyBytes;
 }
 
 /// `GET /api/v1/db/albums` and `/db/artists` for the offline index — the

@@ -87,6 +87,33 @@ void main() {
       final c = client((_) => http.Response('nope', 500));
       expect(c.fetchPage(), throwsA(isA<HttpException>()));
     });
+
+    test('a page handed over as it came: the same request, the bytes of the answer', () async {
+      // What a run on its worker asks for: the parsing is done there.
+      late http.Request seen;
+      final c = client((r) {
+        seen = r;
+        return http.Response.bytes(
+            utf8.encode(jsonEncode({'revision': 'r2', 'scanning': false, 'next': 9,
+              'entries': [{'filepath': 'music/ä/Ünïcode – 1.mp3', 'id': 1, 'metadata': {'title': 'Ünïcode'}}]})),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'});
+      });
+      final body = await c.fetchPageBody(cursor: 7, limit: 50, ifNoneMatch: 'r1');
+      expect(seen.url.path, '/api/v1/sync/manifest');
+      expect(seen.headers['x-access-token'], 'jwt-1');
+      expect(seen.headers['If-None-Match'], '"r1"');
+      expect(jsonDecode(seen.body), {'cursor': 7, 'limit': 50});
+      final page = ManifestPage.fromBody(body!);
+      expect(page.revision, 'r2');
+      expect(page.next, 9);
+      expect(page.entries.single.path, '/music/ä/Ünïcode – 1.mp3');
+      expect(page.entries.single.title, 'Ünïcode');
+
+      expect(await client((_) => http.Response('', 304)).fetchPageBody(ifNoneMatch: 'r2'), isNull);
+      expect(client((_) => http.Response('nope', 500)).fetchPageBody(),
+          throwsA(isA<HttpException>()));
+    });
   });
 
   group('MirrorManager rules', () {
@@ -206,6 +233,53 @@ void main() {
     });
   });
 
+  group('MirrorManager rules, seen from another connection', () {
+    late Directory tmp;
+    setUp(() async {
+      tmp = Directory.systemTemp.createTempSync('mirror_manager_');
+      await LibraryIndexManager().open(path: p.join(tmp.path, 'index.db'));
+    });
+    tearDown(() {
+      LibraryIndexManager().close();
+      try {
+        tmp.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    test('a change of quality or of the rated threshold lands as one commit', () async {
+      // A run reads the rules through a connection of its own, on a worker.
+      // Between an old rule's removal and its successor's arrival it would
+      // find neither — and send every copy only that rule keeps to the trash.
+      final s = Server('http://h:1', null, null, null, 'home');
+      final m = MirrorManager();
+      final ix = LibraryIndexManager().index!;
+      m.setRule(s, RuleKind.album, 'Alpha', true);
+      m.setRule(s, RuleKind.artist, 'Ann', true);
+      m.setRule(s, RuleKind.playlist, 'Mix', true);
+      m.setRatedThreshold(s, 8);
+      var commits = 0;
+      final sub = ix.commits.listen((_) => commits++);
+      addTearDown(sub.cancel);
+      Future<int> committed() async {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        final n = commits;
+        commits = 0;
+        return n;
+      }
+
+      await committed();
+      m.setKeepQuality(s, 'opus-96');
+      expect(await committed(), 1, reason: 'four rules, re-keyed one commit at a time');
+      expect(ix.subscriptionsFor('home').map((r) => r.quality), everyElement('opus-96'));
+      m.setRatedThreshold(s, 9);
+      expect(await committed(), 1, reason: 'the old threshold went before the new one came');
+      expect(m.ratedThreshold(s), 9);
+      m.setRatedThreshold(s, null);
+      expect(await committed(), 1);
+      expect(m.ratedThreshold(s), isNull);
+    });
+  });
+
   group('MirrorManager runs', () {
     TestWidgetsFlutterBinding.ensureInitialized();
     final m = MirrorManager();
@@ -223,6 +297,10 @@ void main() {
     late bool wifi;
 
     LibraryIndex ix() => LibraryIndexManager().index!;
+
+    /// No run for [s] — and its last status is out. The two are a turn
+    /// apart: the status follows the run by what the end of a run awaits.
+    bool idle() => !m.isRunning(s) && m.statusFor(s)?.running != true;
 
     /// Polls until [cond] holds — the runs are real futures on real timers.
     Future<void> until(bool Function() cond, {String what = 'condition'}) async {
@@ -273,8 +351,14 @@ void main() {
         return true;
       };
       m.cancelTasks = (ids) async => cancelled.addAll(ids);
-      m.runnerFor = (srv, index, dir) => MirrorRunner(
-          index: index, manifest: lib, downloader: m.downloaderFor(srv));
+      m.clientsFor = (srv, dir) => (
+            manifest: lib,
+            downloader: m.downloaderFor(srv),
+            lists: null,
+            art: null,
+            freeSpace: null,
+            nameProblem: null,
+          );
     });
     tearDown(() async {
       m.cancel(s);
@@ -285,7 +369,7 @@ void main() {
       m.mobile = mobile0;
       m.cancelTasks = cancel0;
       m.enqueueTask = enqueue0;
-      m.runnerFor = null;
+      m.clientsFor = null;
       m.stopWait = const Duration(seconds: 5);
       OutboxManager().sender = OutboxManager.post;
       await m.forget(s);
@@ -302,7 +386,7 @@ void main() {
     test('Wi-Fi only without Wi-Fi: the index is refreshed, nothing is handed to the system, and Wi-Fi starts it', () async {
       wifi = false;
       m.setKeepFullCopy(s, 'music', true);
-      await until(() => !m.isRunning(s) && ix().lastRun('home') != null, what: 'the held run');
+      await until(() => idle() && ix().lastRun('home') != null, what: 'the held run');
       expect(queued, isEmpty, reason: 'a held transfer would sit with the system and park the run');
       expect(ix().remoteCount('home'), 3, reason: 'the manifest was still pulled');
       expect(m.statusFor(s)!.waiting, 3);
@@ -321,7 +405,7 @@ void main() {
       for (final t in List.of(queued)) {
         land(t);
       }
-      await until(() => !m.isRunning(s), what: 'the run to end');
+      await until(() => idle(), what: 'the run to end');
       expect(m.statusFor(s)!.files, 3);
       expect(m.statusFor(s)!.waiting, 0);
       expect(File(p.join(tmp.path, 'dl', 'media', 'home', 'music', 'A', '1.mp3')).readAsStringSync(), 'one');
@@ -332,7 +416,7 @@ void main() {
       await until(() => queued.length == 3, what: 'the transfers');
       expect(m.isRunning(s), isTrue);
       m.cancel(s);
-      await until(() => !m.isRunning(s), what: 'the cancelled run to end');
+      await until(() => idle(), what: 'the cancelled run to end');
       expect(cancelled, unorderedEquals([for (final t in queued) t.taskId]),
           reason: 'the system is told to drop them');
       expect(ix().localFailed('home'), isEmpty);
@@ -354,7 +438,7 @@ void main() {
       land(queued.first);
       wifi = false;
       await m.onConnectivityChanged();
-      await until(() => !m.isRunning(s), what: 'the run to stop');
+      await until(() => idle(), what: 'the run to stop');
       expect(cancelled, isNotEmpty);
       expect(m.statusFor(s)!.waiting, greaterThan(0));
       expect(ix().localFailed('home'), isEmpty);
@@ -366,7 +450,7 @@ void main() {
       for (final t in List.of(queued)) {
         land(t);
       }
-      await until(() => !m.isRunning(s), what: 'the run to end');
+      await until(() => idle(), what: 'the run to end');
       expect(m.statusFor(s)!.files, 3);
       expect(m.statusFor(s)!.waiting, 0);
     });
@@ -383,19 +467,155 @@ void main() {
       await until(() => queued.length == 3, what: 'Beta\'s transfer, in the follow-up run');
       expect(lib.calls, greaterThanOrEqualTo(2), reason: 'a second run asked the manifest');
       land(queued.last);
-      await until(() => !m.isRunning(s), what: 'the follow-up run to end');
+      await until(() => idle(), what: 'the follow-up run to end');
       expect(m.statusFor(s)!.files, 3);
       expect(ix().localFile('home', '/music/B/3.mp3')!.state, LocalState.ok);
 
       // An un-pin mid-run is acted on the same way, and no third run follows.
       final before = lib.calls;
       m.setRule(s, RuleKind.album, 'Beta', false);
-      await until(() => !m.isRunning(s) && ix().localFile('home', '/music/B/3.mp3') == null,
+      await until(() => idle() && ix().localFile('home', '/music/B/3.mp3') == null,
           what: 'Beta to be let go');
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(m.isRunning(s), isFalse);
       expect(lib.calls, before + 1);
     });
+
+    test('a run does its index work — and the counting for its status — through a connection of its own, not the UI\'s', () async {
+      // This isolate's connection is the one the UI reads through. Every
+      // call on it whose cost grows with the library is recorded: a run
+      // that walked the manifest, planned or counted rows through it would
+      // leave a trail here — and hold up every frame for as long on a
+      // library of tens of thousands of tracks. (That the run's own
+      // connection is on another isolate is the engine's test.)
+      final trace = ix().bulkTrace = [];
+      Future<void> ended() => until(idle, what: 'the run to end');
+
+      m.setKeepFullCopy(s, 'music', true);
+      await until(() => queued.length == 3, what: 'the transfers');
+      for (final t in List.of(queued)) {
+        land(t);
+      }
+      await ended();
+      // The work was done — all of it — and the numbers came with it.
+      expect(ix().remoteCount('home'), 3);
+      expect(ix().localFile('home', '/music/A/1.mp3')!.state, LocalState.ok);
+      final done = m.statusFor(s)!;
+      expect(done.files, 3);
+      expect(done.bytes, 'one'.length + 'two'.length + 'three'.length);
+      expect(done.failed, 0);
+      expect(done.lastRun!.downloaded, 3);
+
+      // A run with nothing to do, the library changing under a rule, a rule
+      // switched off, and the status asked for with no run at all.
+      expect((await m.sync(s))!.unchanged, 3);
+      lib.files.remove('/music/B/3.mp3');
+      lib.revision = 'r2';
+      expect((await m.sync(s))!.trashed, 1);
+      expect(m.statusFor(s)!.files, 2);
+      m.setKeepFullCopy(s, 'music', false);
+      await until(() => idle() && m.statusFor(s)?.files == 0,
+          what: 'the copy to be let go');
+      await m.refreshStatus(['home']);
+      expect(m.statusFor(s)!.files, 0);
+      expect(m.statusFor(s)!.lastRun!.trashed, 2);
+
+      expect(trace, isEmpty,
+          reason: 'index work that grows with the library went through the '
+              'UI\'s connection');
+      ix().bulkTrace = null;
+    });
+
+    test('the server\'s own manifest client: pages cross to the worker as they came', () async {
+      final asked = <String?>[];
+      m.clientsFor = (srv, dir) => (
+            manifest: ServerManifestClient(srv,
+                client: () => MockClient((r) async {
+                      asked.add(r.headers['If-None-Match']);
+                      if (r.headers['If-None-Match'] == '"r1"') {
+                        return http.Response('', 304);
+                      }
+                      var id = 0;
+                      return http.Response.bytes(
+                          utf8.encode(jsonEncode({
+                            'revision': 'r1',
+                            'scanning': false,
+                            'next': null,
+                            'entries': [
+                              for (final e in lib.files.entries)
+                                {
+                                  'filepath': e.key.substring(1),
+                                  'id': ++id,
+                                  'file-size': utf8.encode(e.value.$1).length,
+                                  'modified': 1700000000000,
+                                  'metadata': {'title': 'Tïtle $id', 'album': e.value.$2},
+                                },
+                            ],
+                          })),
+                          200,
+                          headers: {'content-type': 'application/json; charset=utf-8'});
+                    })),
+            downloader: m.downloaderFor(srv),
+            lists: null,
+            art: null,
+            freeSpace: null,
+            nameProblem: null,
+          );
+      m.setKeepFullCopy(s, 'music', true);
+      await until(() => queued.length == 3, what: 'the transfers');
+      for (final t in List.of(queued)) {
+        land(t);
+      }
+      await until(idle, what: 'the run to end');
+      expect(ix().remoteTrack('home', '/music/A/1.mp3')!.title, 'Tïtle 1');
+      expect(ix().remoteTrack('home', '/music/B/3.mp3')!.album, 'Beta');
+      expect(m.statusFor(s)!.files, 3);
+      // The second run sends the revision and gets "nothing changed".
+      expect((await m.sync(s))!.unchanged, 3);
+      expect(asked, [null, '"r1"']);
+    });
+
+    test('a run that cannot be made is on record, and the next one runs', () async {
+      // What this isolate is asked for cannot even be set up.
+      var broken = true;
+      final clients0 = m.clientsFor!;
+      m.clientsFor = (srv, dir) =>
+          broken ? throw StateError('no clients today') : clients0(srv, dir);
+      expect(await m.sync(s), isNull);
+      await until(() => m.statusFor(s)?.lastRun?.error != null, what: 'the failed run\'s record');
+      expect(m.isRunning(s), isFalse);
+      expect(m.statusFor(s)!.running, isFalse);
+      expect(m.statusFor(s)!.lastRun!.error, contains('no clients today'));
+      expect(ix().lastRun('home')!.error, contains('no clients today'));
+
+      broken = false;
+      final run = await m.sync(s);
+      expect(run!.error, isNull);
+      await until(() => m.statusFor(s)?.lastRun?.error == null, what: 'the good run\'s status');
+    });
+
+    test('the worker cannot open the index: the run fails where the user sees it, and the numbers are read here for once', () async {
+      m.setKeepFullCopy(s, 'music', true);
+      await until(() => queued.length == 3, what: 'the transfers');
+      for (final t in List.of(queued)) {
+        land(t);
+      }
+      await until(idle, what: 'the run to end');
+      expect(m.statusFor(s)!.files, 3);
+
+      // The index file is gone from under the app: this isolate still holds
+      // it open, a worker finds nothing to open.
+      for (final f in tmp.listSync().whereType<File>()) {
+        if (p.basename(f.path).startsWith('index.db')) f.deleteSync();
+      }
+      Directory(p.join(tmp.path, 'index.db')).createSync(); // nothing can be opened here
+      expect(await m.sync(s), isNull);
+      await until(() => m.statusFor(s)?.lastRun?.error != null, what: 'the failed run\'s record');
+      expect(m.statusFor(s)!.lastRun!.error, contains('sync worker failed'));
+      expect(m.statusFor(s)!.files, 3, reason: 'read through this connection when no worker could');
+      expect(m.isRunning(s), isFalse);
+      Directory(p.join(tmp.path, 'index.db')).deleteSync();
+    }, skip: Platform.isWindows ? 'an open file cannot be removed there' : null);
 
     test('two calls in the same turn start one run; stop waits for it to end', () async {
       m.setKeepFullCopy(s, 'music', true); // the first call
@@ -418,7 +638,7 @@ void main() {
       wifi = false;
       await m.onConnectivityChanged();
       lib.gate!.complete();
-      await until(() => !m.isRunning(s), what: 'the run to stop');
+      await until(() => idle(), what: 'the run to stop');
       expect(queued, isEmpty);
       expect(m.statusFor(s)!.waiting, greaterThan(0));
       expect(ix().localFailed('home'), isEmpty);
@@ -430,7 +650,7 @@ void main() {
       for (final t in List.of(queued)) {
         land(t);
       }
-      await until(() => !m.isRunning(s), what: 'the run to end');
+      await until(() => idle(), what: 'the run to end');
       expect(m.statusFor(s)!.waiting, 0);
     });
 
@@ -448,7 +668,7 @@ void main() {
       for (final t in List.of(queued)) {
         land(t);
       }
-      await until(() => !m.isRunning(s), what: 'the run to end');
+      await until(() => idle(), what: 'the run to end');
       expect(m.statusFor(s)!.files, 3);
       expect(m.statusFor(s)!.waiting, 0);
     });
@@ -461,18 +681,18 @@ void main() {
       for (final t in List.of(queued)) {
         land(t);
       }
-      await until(() => !m.isRunning(s), what: 'the run to end');
+      await until(() => idle(), what: 'the run to end');
     });
 
     test('what waits for Wi-Fi keeps waiting through a run that could not reach the server', () async {
       wifi = false;
       m.setKeepFullCopy(s, 'music', true);
-      await until(() => !m.isRunning(s) && (m.statusFor(s)?.waiting ?? 0) == 3, what: 'the held run');
+      await until(() => idle() && (m.statusFor(s)?.waiting ?? 0) == 3, what: 'the held run');
       // Another Wi-Fi, from which the server cannot be reached.
       wifi = true;
       lib.down = true;
       await m.onConnectivityChanged();
-      await until(() => !m.isRunning(s) && ix().lastRun('home')?.error != null, what: 'the failed run');
+      await until(() => idle() && ix().lastRun('home')?.error != null, what: 'the failed run');
       expect(m.statusFor(s)!.waiting, 3, reason: 'a run that never planned says nothing about what is left');
       // Back where it can be reached.
       lib.down = false;
@@ -481,7 +701,7 @@ void main() {
       for (final t in List.of(queued)) {
         land(t);
       }
-      await until(() => !m.isRunning(s), what: 'the run to end');
+      await until(() => idle(), what: 'the run to end');
       expect(m.statusFor(s)!.waiting, 0);
 
       // A stop the user asked for leaves nothing "waiting for Wi-Fi".
@@ -519,7 +739,7 @@ void main() {
       // The request returns; what the run wrote meanwhile is cleared.
       ix().upsertTracks('home', [const RemoteTrack(id: 9, path: '/music/x.mp3')], 'r0');
       lib.gate!.complete();
-      await until(() => !m.isRunning(s), what: 'the run to end');
+      await until(() => idle(), what: 'the run to end');
       expect(ix().remoteCount('home'), 0);
       expect(queued, isEmpty);
 
@@ -528,6 +748,10 @@ void main() {
       ServerManager().serverList.add(s);
       lib.gate = Completer<void>();
       final run = m.sync(s);
+      // And nothing of the removed server's last run comes back with it.
+      expect(m.statusFor(s)!.lastRun, isNull,
+          reason: 'the dead run of a removed server is shown as this one\'s last sync');
+      expect(m.statusFor(s)!.files, 0);
       await until(() => lib.calls == 2, what: 'the second manifest request');
       ServerManager().serverList.remove(s);
       await m.forget(s);

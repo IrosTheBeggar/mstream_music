@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show sleep;
 
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
@@ -17,20 +18,57 @@ class LibraryIndex {
   LibraryIndex._(this._db);
 
   /// Opens (creating and migrating as needed) the index at [path]. WAL so a
-  /// reader on the UI isolate never blocks a writer on a sync isolate;
-  /// busy_timeout so the two wait for each other instead of failing.
+  /// reader on the UI isolate never waits for a writer on a sync isolate;
+  /// two writers wait for each other instead of failing ([_patiently]).
   static LibraryIndex open(String path) => _init(sqlite3.open(path));
 
   /// A throwaway in-memory index (tests).
   static LibraryIndex inMemory() => _init(sqlite3.openInMemory());
 
   static LibraryIndex _init(Database db) {
-    db.execute('PRAGMA journal_mode = WAL');
-    db.execute('PRAGMA busy_timeout = 5000');
+    // The waiting for another connection's write is done here, not by
+    // SQLite — see [_patiently].
+    db.execute('PRAGMA busy_timeout = 0');
+    _patiently(() => db.execute('PRAGMA journal_mode = WAL'));
     db.execute('PRAGMA foreign_keys = ON');
-    migrate(db);
+    _patiently(() => migrate(db));
     return LibraryIndex._(db);
   }
+
+  /// How long a statement waits for another connection to finish writing
+  /// before it gives up with SQLITE_BUSY. (Not a constant so that a test of
+  /// the giving up does not take this long.)
+  static Duration busyWait = const Duration(seconds: 5);
+
+  /// Runs [step] — a statement that needs the write lock — again while
+  /// another connection holds it, a millisecond apart, for up to
+  /// [busyWait].
+  ///
+  /// SQLite's own `busy_timeout` does the same with pauses that grow to a
+  /// tenth of a second, and the lock goes to whoever asks first, not to
+  /// whoever waited longest: a connection writing batch after batch
+  /// ([inBatches]) has it back within microseconds of letting go, and one
+  /// that only looks now and then can find it taken for as long as the
+  /// batches go on. Looking every millisecond, it gets in at the first
+  /// pause between two of them.
+  static T _patiently<T>(T Function() step) {
+    Stopwatch? waited;
+    while (true) {
+      try {
+        return step();
+      } on SqliteException catch (e) {
+        // SQLITE_BUSY — but not BUSY_SNAPSHOT, which no waiting clears.
+        if (e.resultCode != 5 || e.extendedResultCode == 517) rethrow;
+        waited ??= Stopwatch()..start();
+        if (waited.elapsed >= busyWait) rethrow;
+        sleep(const Duration(milliseconds: 1));
+      }
+    }
+  }
+
+  /// One write statement of its own, waiting its turn.
+  void _exec(String sql, [List<Object?> parameters = const []]) =>
+      _patiently(() => _db.execute(sql, parameters));
 
   /// Brings [db] to [kSchemaVersion]. An index written by a NEWER app is
   /// refused: guessing at unknown columns is how data gets corrupted.
@@ -55,9 +93,18 @@ class LibraryIndex {
 
   void close() => _db.close();
 
+  /// When set, the name of every call on THIS connection whose cost grows
+  /// with the library (a whole-table read, a bulk write, an aggregate over
+  /// every row) is appended to it. For the tests that keep such work off the
+  /// UI isolate: the connection the UI holds must stay out of this list
+  /// while a sync runs on a worker with a connection of its own.
+  List<String>? bulkTrace;
+
+  void _bulk(String call) => bulkTrace?.add(call);
+
   /// Runs [fn] in one write transaction; rolls back on throw.
   T transaction<T>(T Function() fn) {
-    _db.execute('BEGIN IMMEDIATE');
+    _patiently(() => _db.execute('BEGIN IMMEDIATE'));
     try {
       final out = fn();
       _db.execute('COMMIT');
@@ -65,6 +112,74 @@ class LibraryIndex {
     } catch (_) {
       _db.execute('ROLLBACK');
       rethrow;
+    }
+  }
+
+  /// An event for every write THIS connection commits — a statement of its
+  /// own, or a whole [transaction] — an event-loop turn after it. For the
+  /// tests that hold a change of several rows to one commit: with a second
+  /// connection reading, what lies between two commits is a state somebody
+  /// can see.
+  Stream<void> get commits => _db.commits;
+
+  /// Runs [read] — queries only — against ONE state of the index: nothing
+  /// another connection commits meanwhile is seen by one of its queries and
+  /// missed by another. For what is worked out from several tables that
+  /// have to agree (a rule and the playlist it names).
+  T snapshot<T>(T Function() read) {
+    _db.execute('BEGIN');
+    try {
+      return read();
+    } finally {
+      _db.execute('COMMIT');
+    }
+  }
+
+  /// Rows to a transaction in [inBatches], at most.
+  static const int kBatch = 500;
+
+  /// How long a transaction of [inBatches] goes on taking rows: on a slow
+  /// device, or where rows are slow to write, a batch ends by the clock
+  /// before it is full — so what another connection waits for is this
+  /// long (and the row being written), not however long [kBatch] rows take.
+  static const Duration kBatchTime = Duration(milliseconds: 40);
+
+  /// How long [inBatches] lets go of the write lock between two batches:
+  /// long enough for a connection that looks every millisecond
+  /// ([_patiently]) to look at least once, however late its timer wakes it.
+  static const Duration kBreath = Duration(milliseconds: 4);
+
+  /// Applies [each] to every one of [items] — a bulk write — a batch to a
+  /// transaction ([kBatch] rows or [kBatchTime], whichever comes first),
+  /// letting go of the write lock for a moment ([kBreath]) between two of
+  /// them: a connection that is waiting to write (the UI's, on a tap, while
+  /// a sync runs on a worker) gets its turn after one batch, however long
+  /// the whole takes.
+  ///
+  /// The whole therefore does not land as one. That is for writes which are
+  /// fine as far as they got: the rows of a manifest page, walked again by
+  /// the next run; a record every run sets right. With [whileTrue] — asked
+  /// inside each transaction, before it writes — a batch and everything
+  /// after it are dropped once the answer is no (what they were for is
+  /// gone).
+  void inBatches<T>(Iterable<T> items, void Function(T item) each,
+      {bool Function()? whileTrue}) {
+    final it = items.iterator;
+    var more = it.moveNext();
+    var first = true;
+    while (more) {
+      if (!first) sleep(kBreath);
+      first = false;
+      final go = transaction(() {
+        if (whileTrue != null && !whileTrue()) return false;
+        final held = Stopwatch()..start();
+        for (var n = 0; more && n < kBatch && held.elapsed < kBatchTime; n++) {
+          each(it.current);
+          more = it.moveNext();
+        }
+        return true;
+      });
+      if (!go) return;
     }
   }
 
@@ -76,7 +191,7 @@ class LibraryIndex {
     return r.isEmpty ? null : r.first['value'] as String?;
   }
 
-  void setMeta(String server, String key, String? value) => _db.execute(
+  void setMeta(String server, String key, String? value) => _exec(
       'INSERT INTO meta (server, key, value) VALUES (?, ?, ?) '
       'ON CONFLICT (server, key) DO UPDATE SET value = excluded.value',
       [server, key, value]);
@@ -87,7 +202,12 @@ class LibraryIndex {
   /// [pruneUnseen] can find what the server stopped listing. A path already
   /// held under a different id (the server deleted and re-added the file)
   /// is replaced, not duplicated.
+  ///
+  /// Written [inBatches], not as one transaction: a page does not need to
+  /// be atomic — a walk that stops halfway never stores its revision, so
+  /// the next run walks again.
   void upsertTracks(String server, Iterable<RemoteTrack> rows, String rev) {
+    _bulk('upsertTracks');
     final evict = _db.prepare(
         'DELETE FROM remote_tracks WHERE server = ? AND path = ? AND id <> ?');
     final upsert = _db.prepare('''
@@ -106,16 +226,14 @@ class LibraryIndex {
         has_lyrics = excluded.has_lyrics, seen_rev = excluded.seen_rev
     ''');
     try {
-      transaction(() {
-        for (final t in rows) {
-          evict.execute([server, t.path, t.id]);
-          upsert.execute([
-            server, t.id, t.path, t.size, t.modified, t.hash, t.audioHash,
-            t.hashV, t.albumId, t.artistId, t.art, t.createdAt, t.title,
-            t.artist, t.album, t.track, t.disc, t.year, t.duration, t.format,
-            jsonEncode(t.genres), t.rating, t.hasLyrics ? 1 : 0, rev,
-          ]);
-        }
+      inBatches(rows, (t) {
+        evict.execute([server, t.path, t.id]);
+        upsert.execute([
+          server, t.id, t.path, t.size, t.modified, t.hash, t.audioHash,
+          t.hashV, t.albumId, t.artistId, t.art, t.createdAt, t.title,
+          t.artist, t.album, t.track, t.disc, t.year, t.duration, t.format,
+          jsonEncode(t.genres), t.rating, t.hasLyrics ? 1 : 0, rev,
+        ]);
       });
     } finally {
       evict.close();
@@ -125,12 +243,29 @@ class LibraryIndex {
 
   /// Removes every row of [server] the manifest at [rev] did not list, and
   /// returns their paths — the mirror engine's deletion list.
+  ///
+  /// Found with a read and removed [inBatches]: most runs find nothing to
+  /// remove, and then take no write lock at all. A row is removed by its
+  /// path and only if it is still unlisted, so one that was listed again in
+  /// between — or belongs to another server by then — stays.
   List<String> pruneUnseen(String server, String rev) {
-    final r = _db.select(
-        'DELETE FROM remote_tracks WHERE server = ? '
-        'AND (seen_rev IS NULL OR seen_rev <> ?) RETURNING path',
-        [server, rev]);
-    return [for (final row in r) row['path'] as String];
+    _bulk('pruneUnseen');
+    final gone = [
+      for (final r in _db.select(
+          'SELECT path FROM remote_tracks WHERE server = ? '
+          'AND (seen_rev IS NULL OR seen_rev <> ?)',
+          [server, rev]))
+        r['path'] as String
+    ];
+    if (gone.isEmpty) return gone;
+    final del = _db.prepare('DELETE FROM remote_tracks WHERE server = ? '
+        'AND path = ? AND (seen_rev IS NULL OR seen_rev <> ?)');
+    try {
+      inBatches(gone, (path) => del.execute([server, path, rev]));
+    } finally {
+      del.close();
+    }
+    return gone;
   }
 
   int remoteCount(String server) => _db.select(
@@ -144,11 +279,14 @@ class LibraryIndex {
     return r.isEmpty ? null : RemoteTrack.fromRow(r.first);
   }
 
-  List<RemoteTrack> remoteTracks(String server) => [
-        for (final r in _db.select(
-            'SELECT * FROM remote_tracks WHERE server = ? ORDER BY id', [server]))
-          RemoteTrack.fromRow(r)
-      ];
+  List<RemoteTrack> remoteTracks(String server) {
+    _bulk('remoteTracks');
+    return [
+      for (final r in _db.select(
+          'SELECT * FROM remote_tracks WHERE server = ? ORDER BY id', [server]))
+        RemoteTrack.fromRow(r)
+    ];
+  }
 
   // ── the small lists: albums / artists / genres / playlists / rated ─────
 
@@ -193,9 +331,10 @@ class LibraryIndex {
 
   void replacePlaylists(String server, Iterable<PlaylistRow> playlists) =>
       transaction(() {
-        _db.execute(
+        _bulk('replace:remote_playlists');
+        _exec(
             'DELETE FROM remote_playlist_items WHERE server = ?', [server]);
-        _db.execute('DELETE FROM remote_playlists WHERE server = ?', [server]);
+        _exec('DELETE FROM remote_playlists WHERE server = ?', [server]);
         final pl = _db.prepare(
             'INSERT INTO remote_playlists (server, id, name) VALUES (?, ?, ?)');
         final item = _db.prepare(
@@ -226,11 +365,13 @@ class LibraryIndex {
         }
       });
 
-  void _replace(String server, String table, void Function() fill) =>
-      transaction(() {
-        _db.execute('DELETE FROM $table WHERE server = ?', [server]);
-        fill();
-      });
+  void _replace(String server, String table, void Function() fill) {
+    _bulk('replace:$table');
+    transaction(() {
+      _exec('DELETE FROM $table WHERE server = ?', [server]);
+      fill();
+    });
+  }
 
   // ── local files ───────────────────────────────────────────────────────
 
@@ -265,7 +406,7 @@ class LibraryIndex {
   /// `local_path` is stored normalised (`p.normalize`): the app builds
   /// download paths with '/' on every platform, so on Windows they arrive
   /// with mixed separators, and the prefix matches below need one form.
-  void upsertLocal(LocalFile f) => _db.execute('''
+  void upsertLocal(LocalFile f) => _exec('''
       INSERT INTO local_files (server, path, quality, local_path, size, mtime, hash,
         state, origin, verified_at, error)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -279,49 +420,60 @@ class LibraryIndex {
       ]);
 
   /// Batched [upsertLocal] in one transaction.
-  void upsertLocals(Iterable<LocalFile> files) =>
-      transaction(() => files.forEach(upsertLocal));
+  void upsertLocals(Iterable<LocalFile> files) {
+    _bulk('upsertLocals');
+    transaction(() => files.forEach(upsertLocal));
+  }
 
-  /// Batched insert that leaves existing rows untouched — for the import
+  /// Bulk insert that leaves existing rows untouched — for the import
   /// walk, which must never re-label a row a completed download or the old
-  /// auto-download ledger already wrote.
-  void insertLocalsIfAbsent(Iterable<LocalFile> files) => transaction(() {
-        final ins = _db.prepare('''
-          INSERT OR IGNORE INTO local_files (server, path, quality, local_path,
-            size, mtime, hash, state, origin, verified_at, error)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''');
-        try {
-          for (final f in files) {
-            ins.execute([
-              f.server, f.path, f.quality, p.normalize(f.localPath), f.size,
-              f.mtime, f.hash, f.state, f.origin, f.verifiedAt, f.error,
-            ]);
-          }
-        } finally {
-          ins.close();
-        }
-      });
+  /// auto-download ledger already wrote. Written [inBatches]: the walk runs
+  /// on a worker while the app starts, and a first import can be every
+  /// download there is.
+  void insertLocalsIfAbsent(Iterable<LocalFile> files) {
+    _bulk('insertLocalsIfAbsent');
+    final ins = _db.prepare('''
+      INSERT OR IGNORE INTO local_files (server, path, quality, local_path,
+        size, mtime, hash, state, origin, verified_at, error)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''');
+    try {
+      inBatches(
+          files,
+          (f) => ins.execute([
+                f.server, f.path, f.quality, p.normalize(f.localPath), f.size,
+                f.mtime, f.hash, f.state, f.origin, f.verifiedAt, f.error,
+              ]));
+    } finally {
+      ins.close();
+    }
+  }
 
   /// Where each original-quality copy of [server] is recorded to be, by
   /// data path — what a walk of the download tree is compared with.
-  Map<String, String> localPaths(String server) => {
-        for (final r in _db.select(
-            'SELECT path, local_path FROM local_files WHERE server = ? '
-            "AND quality = 'original'",
-            [server]))
-          r['path'] as String: r['local_path'] as String
-      };
+  Map<String, String> localPaths(String server) {
+    _bulk('localPaths');
+    return {
+      for (final r in _db.select(
+          'SELECT path, local_path FROM local_files WHERE server = ? '
+          "AND quality = 'original'",
+          [server]))
+        r['path'] as String: r['local_path'] as String
+    };
+  }
 
   /// Every local-copy row of [server] — the planner's input.
-  List<LocalFile> localFilesAll(String server) => [
-        for (final r in _db.select(
-            'SELECT * FROM local_files WHERE server = ? ORDER BY path', [server]))
-          LocalFile.fromRow(r)
-      ];
+  List<LocalFile> localFilesAll(String server) {
+    _bulk('localFilesAll');
+    return [
+      for (final r in _db.select(
+          'SELECT * FROM local_files WHERE server = ? ORDER BY path', [server]))
+        LocalFile.fromRow(r)
+    ];
+  }
 
   void markState(String server, String path, String state,
           {String quality = 'original', String? error}) =>
-      _db.execute(
+      _exec(
           'UPDATE local_files SET state = ?, error = ? '
           'WHERE server = ? AND path = ? AND quality = ?',
           [state, error, server, path, quality]);
@@ -330,13 +482,13 @@ class LibraryIndex {
   /// location (or, on iOS, the app's container) moved.
   void relocateLocal(String server, String path, String localPath,
           {String quality = 'original'}) =>
-      _db.execute(
+      _exec(
           'UPDATE local_files SET local_path = ? '
           'WHERE server = ? AND path = ? AND quality = ?',
           [p.normalize(localPath), server, path, quality]);
 
   void removeLocal(String server, String path, {String quality = 'original'}) =>
-      _db.execute(
+      _exec(
           'DELETE FROM local_files WHERE server = ? AND path = ? AND quality = ?',
           [server, path, quality]);
 
@@ -345,14 +497,14 @@ class LibraryIndex {
   /// With [ifOrigin], only rows currently of that origin change.
   void setOrigin(String server, String path, String origin,
           {String? ifOrigin, String quality = 'original'}) =>
-      _db.execute(
+      _exec(
           'UPDATE local_files SET origin = ? WHERE server = ? AND path = ? '
           'AND quality = ? AND (? IS NULL OR origin = ?)',
           [origin, server, path, quality, ifOrigin, ifOrigin]);
 
   /// Forgets the row whose on-disk file is [localPath] (a user deleted it).
   /// [server] null = whichever server it belonged to.
-  void removeLocalByLocalPath(String? server, String localPath) => _db.execute(
+  void removeLocalByLocalPath(String? server, String localPath) => _exec(
       'DELETE FROM local_files WHERE (? IS NULL OR server = ?) AND local_path = ?',
       [server, server, p.normalize(localPath)]);
 
@@ -362,7 +514,7 @@ class LibraryIndex {
     final base = p.normalize(dirPath);
     final sep = base.endsWith('/') || base.endsWith('\\') ? '' : p.separator;
     final prefix = '$base$sep';
-    _db.execute(
+    _exec(
         'DELETE FROM local_files WHERE (? IS NULL OR server = ?) '
         'AND substr(local_path, 1, ?) = ?',
         [server, server, _chars(prefix), prefix]);
@@ -374,17 +526,23 @@ class LibraryIndex {
   /// Dart way then matches nothing.
   static int _chars(String s) => s.runes.length;
 
-  int localCount(String server, {String? origin, String? state}) => _db.select(
-      'SELECT COUNT(*) AS n FROM local_files WHERE server = ? '
-      'AND (? IS NULL OR origin = ?) AND (? IS NULL OR state = ?)',
-      [server, origin, origin, state, state]).first['n'] as int;
+  int localCount(String server, {String? origin, String? state}) {
+    _bulk('localCount');
+    return _db.select(
+        'SELECT COUNT(*) AS n FROM local_files WHERE server = ? '
+        'AND (? IS NULL OR origin = ?) AND (? IS NULL OR state = ?)',
+        [server, origin, origin, state, state]).first['n'] as int;
+  }
 
   /// Bytes on disk for [server]'s rows (by [origin] when given), from the
   /// sizes recorded at verification time.
-  int localBytes(String server, {String? origin}) => _db.select(
-      'SELECT COALESCE(SUM(size), 0) AS b FROM local_files WHERE server = ? '
-      "AND state = 'ok' AND (? IS NULL OR origin = ?)",
-      [server, origin, origin]).first['b'] as int;
+  int localBytes(String server, {String? origin}) {
+    _bulk('localBytes');
+    return _db.select(
+        'SELECT COALESCE(SUM(size), 0) AS b FROM local_files WHERE server = ? '
+        "AND state = 'ok' AND (? IS NULL OR origin = ?)",
+        [server, origin, origin]).first['b'] as int;
+  }
 
   /// Rows whose last transfer failed, with their error, for the status
   /// screen.
@@ -408,13 +566,16 @@ class LibraryIndex {
 
   /// The transcoded tiers [server] has a usable copy in — what playback
   /// may fall back to when there is no original.
-  List<String> qualities(String server) => [
-        for (final r in _db.select(
-            'SELECT DISTINCT quality FROM local_files WHERE server = ? '
-            "AND quality != 'original' AND state = 'ok' ORDER BY quality",
-            [server]))
-          r['quality'] as String
-      ];
+  List<String> qualities(String server) {
+    _bulk('qualities');
+    return [
+      for (final r in _db.select(
+          'SELECT DISTINCT quality FROM local_files WHERE server = ? '
+          "AND quality != 'original' AND state = 'ok' ORDER BY quality",
+          [server]))
+        r['quality'] as String
+    ];
+  }
 
   // ── subscriptions (what to keep) ──────────────────────────────────────
 
@@ -426,7 +587,7 @@ class LibraryIndex {
 
   /// Adds (or re-enables) a rule and returns its id.
   int addSubscription(Subscription s) {
-    _db.execute('''
+    _exec('''
       INSERT INTO subscriptions (server, kind, key, quality, wifi_only, enabled)
       VALUES (?, ?, ?, ?, ?, 1)
       ON CONFLICT (server, kind, key, quality) DO UPDATE SET
@@ -439,24 +600,62 @@ class LibraryIndex {
   }
 
   void removeSubscription(int id) =>
-      _db.execute('DELETE FROM subscriptions WHERE id = ?', [id]);
+      _exec('DELETE FROM subscriptions WHERE id = ?', [id]);
 
-  /// Rewrites the required-by edges of one rule after expansion.
-  void setSubscriptionFiles(int id, String server, Iterable<String> paths) =>
-      transaction(() {
-        _db.execute(
-            'DELETE FROM subscription_files WHERE subscription_id = ?', [id]);
-        final ins = _db.prepare(
-            'INSERT OR IGNORE INTO subscription_files (subscription_id, server, path) '
-            'VALUES (?, ?, ?)');
-        try {
-          for (final p in paths) {
-            ins.execute([id, server, p]);
-          }
-        } finally {
-          ins.close();
-        }
-      });
+  /// Brings the required-by edges of one rule in line with [paths] after
+  /// expansion. Only the difference is written: a run that changes nothing
+  /// — nearly every run — reads the edges and writes none, where rewriting
+  /// them all was the largest single write of a run. What there is to write
+  /// — every edge, the first time a whole library is pinned — goes
+  /// [inBatches]: the edges are a record of the expansion, set right again
+  /// by every run, and need not land as one.
+  ///
+  /// The rule may be gone by the time its edges are written — removed
+  /// through another connection since the caller read it. Nothing is
+  /// written then: its edges went with it. An id alone does not say so (a
+  /// rule added since can have been given the same one), so a caller that
+  /// read the rule a while ago passes it as [rule], and the edges are only
+  /// written while that id is still that rule.
+  void setSubscriptionFiles(int id, String server, Iterable<String> paths,
+      {Subscription? rule}) {
+    _bulk('setSubscriptionFiles');
+    final want = paths is Set<String> ? paths : paths.toSet();
+    final have = {
+      for (final r in _db.select(
+          'SELECT path FROM subscription_files '
+          'WHERE subscription_id = ? AND server = ?',
+          [id, server]))
+        r['path'] as String
+    };
+    // (path, whether it is one to add): what goes first, then what comes.
+    final changes = [
+      for (final p in have)
+        if (!want.contains(p)) (p, false),
+      for (final p in want)
+        if (!have.contains(p)) (p, true),
+    ];
+    if (changes.isEmpty) return;
+    bool stillThere() => _db.select(
+        'SELECT 1 FROM subscriptions WHERE id = ? AND (? IS NULL OR '
+        '(server = ? AND kind = ? AND key = ? AND quality = ?))',
+        [id, rule?.server, rule?.server, rule?.kind, rule?.key, rule?.quality],
+      ).isNotEmpty;
+
+    // By the whole key: without the server, each delete would walk every
+    // edge of the rule.
+    final del = _db.prepare('DELETE FROM subscription_files '
+        'WHERE subscription_id = ? AND server = ? AND path = ?');
+    final ins = _db.prepare(
+        'INSERT OR IGNORE INTO subscription_files (subscription_id, server, path) '
+        'VALUES (?, ?, ?)');
+    try {
+      inBatches(changes, (c) => (c.$2 ? ins : del).execute([id, server, c.$1]),
+          whileTrue: stillThere);
+    } finally {
+      del.close();
+      ins.close();
+    }
+  }
 
   /// How many enabled rules still pin [path] — zero means the mirror may
   /// let it go.
@@ -479,7 +678,7 @@ class LibraryIndex {
   // ── runs ──────────────────────────────────────────────────────────────
 
   int recordRun(SyncRun r) {
-    _db.execute('''
+    _exec('''
       INSERT INTO sync_runs (server, started, finished, trigger, downloaded, replaced,
         renamed, trashed, unchanged, failed, conflicts, bytes, error)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -774,22 +973,22 @@ class LibraryIndex {
   void setRating(String server, String path, int? rating) => transaction(() {
         final r = rating == null || rating <= 0 ? null : rating;
         if (r == null) {
-          _db.execute('DELETE FROM remote_rated WHERE server = ? AND path = ?',
+          _exec('DELETE FROM remote_rated WHERE server = ? AND path = ?',
               [server, path]);
         } else {
-          _db.execute(
+          _exec(
               'INSERT OR REPLACE INTO remote_rated (server, path, rating) '
               'VALUES (?, ?, ?)',
               [server, path, r]);
         }
-        _db.execute(
+        _exec(
             'UPDATE remote_tracks SET rating = ? WHERE server = ? AND path = ?',
             [r, server, path]);
       });
 
   /// Creates playlist [name] when it does not exist. Playlists are keyed by
   /// name: the server puts no id on the wire.
-  void createPlaylist(String server, String name) => _db.execute(
+  void createPlaylist(String server, String name) => _exec(
       'INSERT OR IGNORE INTO remote_playlists (server, id, name) VALUES (?, ?, ?)',
       [server, name, name]);
 
@@ -802,7 +1001,7 @@ class LibraryIndex {
             'SELECT COALESCE(MAX(pos), -1) + 1 AS n FROM remote_playlist_items '
             'WHERE server = ? AND playlist_id = ?',
             [server, name]).first['n'] as int;
-        _db.execute(
+        _exec(
             'INSERT INTO remote_playlist_items (server, playlist_id, pos, path) '
             'VALUES (?, ?, ?, ?)',
             [server, name, next, path]);
@@ -812,7 +1011,7 @@ class LibraryIndex {
   void savePlaylist(String server, String name, List<String> paths) =>
       transaction(() {
         createPlaylist(server, name);
-        _db.execute(
+        _exec(
             'DELETE FROM remote_playlist_items WHERE server = ? AND playlist_id = ?',
             [server, name]);
         final ins = _db.prepare(
@@ -833,10 +1032,10 @@ class LibraryIndex {
   /// the files only it pinned would go to the trash.
   void renamePlaylist(String server, String oldName, String newName) =>
       transaction(() {
-        _db.execute(
+        _exec(
             'UPDATE remote_playlists SET id = ?, name = ? WHERE server = ? AND id = ?',
             [newName, newName, server, oldName]);
-        _db.execute(
+        _exec(
             'UPDATE remote_playlist_items SET playlist_id = ? '
             'WHERE server = ? AND playlist_id = ?',
             [newName, server, oldName]);
@@ -844,12 +1043,12 @@ class LibraryIndex {
         // A rule already under the new name (left by a playlist deleted
         // before rules followed deletions) gives way, quality by quality:
         // the key is unique per quality.
-        _db.execute(
+        _exec(
             'DELETE FROM subscriptions WHERE server = ? AND kind = ? AND key = ? '
             'AND quality IN (SELECT quality FROM subscriptions '
             'WHERE server = ? AND kind = ? AND key = ?)',
             [server, RuleKind.playlist, newName, server, RuleKind.playlist, oldName]);
-        _db.execute(
+        _exec(
             'UPDATE subscriptions SET key = ? WHERE server = ? AND kind = ? AND key = ?',
             [newName, server, RuleKind.playlist, oldName]);
       });
@@ -858,12 +1057,12 @@ class LibraryIndex {
   /// playlist pins nothing, and would silently keep the next playlist given
   /// that name.
   void deletePlaylist(String server, String name) => transaction(() {
-        _db.execute(
+        _exec(
             'DELETE FROM remote_playlist_items WHERE server = ? AND playlist_id = ?',
             [server, name]);
-        _db.execute('DELETE FROM remote_playlists WHERE server = ? AND id = ?',
+        _exec('DELETE FROM remote_playlists WHERE server = ? AND id = ?',
             [server, name]);
-        _db.execute(
+        _exec(
             'DELETE FROM subscriptions WHERE server = ? AND kind = ? AND key = ?',
             [server, RuleKind.playlist, name]);
       });
@@ -874,7 +1073,7 @@ class LibraryIndex {
   /// so a later write to the same thing wins.
   int enqueue(String server, String op, Map<String, dynamic> payload,
       {required int created}) {
-    _db.execute(
+    _exec(
         'INSERT INTO outbox (server, op, payload, created) VALUES (?, ?, ?, ?)',
         [server, op, jsonEncode(payload), created]);
     return _db.lastInsertRowId;
@@ -890,9 +1089,9 @@ class LibraryIndex {
       'SELECT COUNT(*) AS n FROM outbox WHERE server = ?',
       [server]).first['n'] as int;
 
-  void outboxDone(int id) => _db.execute('DELETE FROM outbox WHERE id = ?', [id]);
+  void outboxDone(int id) => _exec('DELETE FROM outbox WHERE id = ?', [id]);
 
-  void outboxFailed(int id, String error) => _db.execute(
+  void outboxFailed(int id, String error) => _exec(
       'UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?',
       [error, id]);
 
@@ -901,13 +1100,14 @@ class LibraryIndex {
   /// Drops everything the index knows about [server]. Files on disk are the
   /// caller's business (Manage Server already asks about them).
   void removeServer(String server) => transaction(() {
+        _bulk('removeServer');
         for (final t in const [
           'subscription_files', 'subscriptions', 'sync_runs', 'local_files',
           'remote_rated', 'remote_playlist_items', 'remote_playlists',
           'remote_genres', 'remote_artists', 'remote_albums', 'remote_tracks',
           'outbox', 'meta',
         ]) {
-          _db.execute('DELETE FROM $t WHERE server = ?', [server]);
+          _exec('DELETE FROM $t WHERE server = ?', [server]);
         }
       });
 }

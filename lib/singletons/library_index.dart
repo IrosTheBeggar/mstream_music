@@ -29,7 +29,15 @@ class LibraryIndexManager {
 
   LibraryIndex? _index;
   String? _path;
+
+  /// This isolate's connection: for the small reads and writes a tap makes.
+  /// Work whose cost grows with the library — a sync run, a walk of the
+  /// download tree, a count over every row — opens a connection of its own
+  /// to [path] on a worker isolate instead.
   LibraryIndex? get index => _index;
+
+  /// The index file, for a worker isolate to open; null while it is closed.
+  String? get path => _path;
   bool get available => _index != null;
 
   /// Opens `<documents>/library_index.db` (next to servers.json), or [path].
@@ -256,14 +264,11 @@ class LibraryIndexManager {
         move.add((data, e.path));
       }
     }
+    // Both a batch at a time (the index's own): after an iOS update every
+    // row has moved, and the UI must not wait for all of them to write a
+    // row of its own.
     if (add.isNotEmpty) ix.insertLocalsIfAbsent(add);
-    if (move.isNotEmpty) {
-      ix.transaction(() {
-        for (final (data, at) in move) {
-          ix.relocateLocal(server, data, at);
-        }
-      });
-    }
+    ix.inBatches(move, (m) => ix.relocateLocal(server, m.$1, m.$2));
     return (added: add.length, moved: move.length);
   } finally {
     ix.close();

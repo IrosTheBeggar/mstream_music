@@ -256,9 +256,22 @@ class MirrorRunner {
       // anything is planned from them.
       await _reconcile(c);
       checkpoint();
-      final remote = index.remoteTracks(c.server);
-      final local = index.localFilesAll(c.server);
-      final wanted = _expandSubscriptions(c, remote);
+      // Everything the plan is made from is read from ONE state of the
+      // index: the tracks, the local copies, the rules and what each rule
+      // names. Read one query at a time, a change another connection
+      // commits in between — a playlist renamed, and its rule with it —
+      // is seen by one and missed by the next: the rule would expand to
+      // nothing, and the files only it pins would go to the trash.
+      final (remote, local, rules) = index.snapshot(() {
+        final remote = index.remoteTracks(c.server);
+        return (remote, index.localFilesAll(c.server), _expandRules(c, remote));
+      });
+      // The required-by edges are written once the snapshot is let go.
+      final wanted = <String, Set<String>>{};
+      for (final (rule, paths) in rules) {
+        index.setSubscriptionFiles(rule.id!, c.server, paths, rule: rule);
+        (wanted[rule.quality] ??= {}).addAll(paths);
+      }
       // One plan per quality: every tier a rule asks for, plus any a row
       // still sits in, so a tier nobody wants any more is let go.
       final qualities = <String>{
@@ -622,29 +635,39 @@ class MirrorRunner {
       for (final f in rows) _pathOrEmpty(c, f.path, f.quality)
     ];
     final there = await filesExist(at);
-    index.transaction(() {
-      for (var i = 0; i < rows.length; i++) {
-        final f = rows[i];
-        if (at[i].isEmpty) {
-          // A path the mirror will not touch: the row is not its business.
-          index.removeLocal(c.server, f.path, quality: f.quality);
+    // What the rows need is worked out first and written afterwards, a
+    // batch at a time: a run that finds every row in order — nearly every
+    // run — takes no write lock here at all, and one that has to rewrite
+    // them all (the app's container moved) lets another connection write
+    // between two batches.
+    final changes = <void Function()>[];
+    for (var i = 0; i < rows.length; i++) {
+      final f = rows[i];
+      final where = at[i];
+      if (where.isEmpty) {
+        // A path the mirror will not touch: the row is not its business.
+        changes.add(
+            () => index.removeLocal(c.server, f.path, quality: f.quality));
+        continue;
+      }
+      if (!there[i] && f.state == LocalState.ok) {
+        if (f.origin != LocalOrigin.mirror) {
+          changes.add(
+              () => index.removeLocal(c.server, f.path, quality: f.quality));
           continue;
         }
-        if (!there[i] && f.state == LocalState.ok) {
-          if (f.origin != LocalOrigin.mirror) {
-            index.removeLocal(c.server, f.path, quality: f.quality);
-            continue;
-          }
-          index.markState(c.server, f.path, LocalState.stale,
-              quality: f.quality);
-        } else if (there[i] && f.state == LocalState.stale) {
-          index.markState(c.server, f.path, LocalState.ok, quality: f.quality);
-        }
-        if (f.localPath != at[i]) {
-          index.relocateLocal(c.server, f.path, at[i], quality: f.quality);
-        }
+        changes.add(() => index.markState(c.server, f.path, LocalState.stale,
+            quality: f.quality));
+      } else if (there[i] && f.state == LocalState.stale) {
+        changes.add(() => index.markState(c.server, f.path, LocalState.ok,
+            quality: f.quality));
       }
-    });
+      if (f.localPath != where) {
+        changes.add(() => index.relocateLocal(c.server, f.path, where,
+            quality: f.quality));
+      }
+    }
+    index.inBatches(changes, (change) => change());
   }
 
   static String _pathOrEmpty(MirrorConfig c, String path, String quality) {
@@ -657,16 +680,16 @@ class MirrorRunner {
 
   // ── rules ─────────────────────────────────────────────────────────────
 
-  /// Expands the enabled rules to the paths they pin, by quality, and
-  /// rewrites their required-by edges — see [expandRule] for what each kind
-  /// claims.
-  Map<String, Set<String>> _expandSubscriptions(
+  /// Every rule of the server with the paths it pins — none, for one that
+  /// is switched off; see [expandRule] for what each kind claims. Reads
+  /// only, for the caller's snapshot: the rule, and the playlist, ratings or
+  /// albums it is expanded from, are of one state of the index.
+  List<(Subscription, Set<String>)> _expandRules(
       MirrorConfig c, List<RemoteTrack> remote) {
-    final wanted = <String, Set<String>>{};
+    final out = <(Subscription, Set<String>)>[];
     List<AlbumRow>? albums;
     for (final s in index.subscriptionsFor(c.server)) {
-      final id = s.id;
-      if (id == null) continue;
+      if (s.id == null) continue;
       var credited = const <String>{};
       var members = const <String>{};
       if (s.enabled) {
@@ -689,14 +712,15 @@ class MirrorRunner {
             };
         }
       }
-      final paths = s.enabled
-          ? expandRule(s, remote,
-              creditedAlbums: credited, memberPaths: members)
-          : const <String>[];
-      index.setSubscriptionFiles(id, c.server, paths);
-      (wanted[s.quality] ??= {}).addAll(paths);
+      out.add((
+        s,
+        s.enabled
+            ? expandRule(s, remote,
+                creditedAlbums: credited, memberPaths: members).toSet()
+            : const <String>{},
+      ));
     }
-    return wanted;
+    return out;
   }
 
   Future<void> _preflight(MirrorConfig c, int bytesNeeded) async {

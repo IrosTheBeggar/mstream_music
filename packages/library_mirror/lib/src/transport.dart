@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'models.dart';
 
 /// One page of `POST /api/v1/sync/manifest` (mStream #984).
@@ -28,12 +31,31 @@ class ManifestPage {
               t,
         ],
       );
+
+  /// [fromJson] over the response body as the server sent it: JSON in
+  /// UTF-8, parsed straight from the bytes.
+  factory ManifestPage.fromBody(List<int> body) => ManifestPage.fromJson(
+      (_utf8Json.convert(body) as Map).cast<String, dynamic>());
+
+  static final Converter<List<int>, Object?> _utf8Json =
+      const Utf8Decoder().fuse(const JsonDecoder());
 }
 
 /// Fetches manifest pages. Returns null for a 304 — only possible on the
 /// first page, when [ifNoneMatch] carried the revision the server still has.
 abstract class ManifestClient {
   Future<ManifestPage?> fetchPage(
+      {int? cursor, int limit = 2000, String? ifNoneMatch});
+}
+
+/// A manifest client that can also hand over a page UNPARSED: the bytes of
+/// the response's JSON body, or null for a 304. A caller that does its
+/// parsing somewhere else — a worker isolate, see `runMirrorInIsolate` —
+/// asks for this, so the megabyte of JSON a page can be is decoded and
+/// turned into rows there ([ManifestPage.fromBody]) instead of on the
+/// isolate that made the request, which only copies the bytes across.
+abstract class ManifestBodyClient implements ManifestClient {
+  Future<Uint8List?> fetchPageBody(
       {int? cursor, int limit = 2000, String? ifNoneMatch});
 }
 

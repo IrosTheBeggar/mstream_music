@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, Platform, sleep;
 
 import 'package:library_mirror/library_mirror.dart';
 import 'package:path/path.dart' as p;
@@ -151,6 +151,38 @@ void main() {
       expect(ix.pruneUnseen('s', 'r2'), isEmpty);
     });
 
+    test('a page larger than one batch lands whole, read once', () {
+      // Committed a few hundred rows at a time (kBatch), so another
+      // connection never waits on a whole page; the rows are the same.
+      var read = 0;
+      Iterable<RemoteTrack> rows() sync* {
+        for (var i = 1; i <= LibraryIndex.kBatch * 2 + 7; i++) {
+          read++;
+          yield rt(i, 'a/$i.flac');
+        }
+      }
+
+      ix.upsertTracks('s', rows(), 'r1');
+      expect(read, LibraryIndex.kBatch * 2 + 7);
+      expect(ix.remoteCount('s'), LibraryIndex.kBatch * 2 + 7);
+      expect(ix.pruneUnseen('s', 'r1'), isEmpty);
+      ix.upsertTracks('s', const <RemoteTrack>[], 'r2');
+      expect(ix.remoteCount('s'), LibraryIndex.kBatch * 2 + 7);
+    });
+
+    test('pruneUnseen drops a whole folder, more than one batch of it, and nothing else', () {
+      final n = LibraryIndex.kBatch * 2 + 3;
+      ix.upsertTracks('s', [for (var i = 1; i <= n; i++) rt(i, 'old/$i.flac')], 'r1');
+      ix.upsertTracks('s', [rt(n + 1, 'new/1.flac'), rt(n + 2, 'new/2.flac')], 'r2');
+      ix.upsertTracks('t', [rt(1, 'old/1.flac')], 'r1');
+      final gone = ix.pruneUnseen('s', 'r2');
+      expect(gone, hasLength(n));
+      expect(gone.toSet(), {for (var i = 1; i <= n; i++) '/old/$i.flac'});
+      expect(ix.remoteTracks('s').map((t) => t.path), ['/new/1.flac', '/new/2.flac']);
+      expect(ix.remoteCount('t'), 1);
+      expect(ix.search('s', 'old'), isEmpty, reason: 'the search index followed');
+    });
+
     test('servers are isolated', () {
       ix.upsertTracks('s', [rt(1, 'a/1.flac')], 'r1');
       ix.upsertTracks('t', [rt(1, 'a/1.flac')], 'r1');
@@ -291,6 +323,33 @@ void main() {
       expect(ix.requiredBy('s', '/a/2'), 1);
       expect(ix.wantedPaths('s'), {'/a/1', '/a/2'});
       expect(ix.subscriptionsFor('s').single.id, album);
+    });
+
+    test('edges are brought in line by their difference, and a rule that is gone is left alone', () {
+      final id = ix.addSubscription(
+          const Subscription(server: 's', kind: 'album', key: 'First'));
+      ix.setSubscriptionFiles(id, 's', ['/a/1', '/a/2']);
+      ix.setSubscriptionFiles(id, 's', {'/a/2', '/a/3'});
+      expect(ix.wantedPaths('s'), {'/a/2', '/a/3'});
+      ix.setSubscriptionFiles(id, 's', ['/a/2', '/a/3', '/a/3']);
+      expect(ix.wantedPaths('s'), {'/a/2', '/a/3'});
+      expect(ix.requiredBy('s', '/a/3'), 1);
+      ix.setSubscriptionFiles(id, 's', const []);
+      expect(ix.wantedPaths('s'), isEmpty);
+      // More than one batch each way.
+      final many = [for (var i = 0; i < LibraryIndex.kBatch * 2 + 5; i++) '/m/$i'];
+      ix.setSubscriptionFiles(id, 's', many);
+      expect(ix.wantedPaths('s'), many.toSet());
+      ix.setSubscriptionFiles(id, 's', [many.first, '/a/1']);
+      expect(ix.wantedPaths('s'), {many.first, '/a/1'});
+      // Removed since the caller read it (another connection's doing, in
+      // the app): nothing to write, and nothing thrown for the dangling id.
+      ix.setSubscriptionFiles(id, 's', ['/a/1']);
+      ix.removeSubscription(id);
+      ix.setSubscriptionFiles(id, 's', ['/a/1', '/a/9']);
+      ix.setSubscriptionFiles(id, 's', const []);
+      expect(ix.wantedPaths('s'), isEmpty);
+      expect(ix.requiredBy('s', '/a/9'), 0);
     });
 
     test('re-adding a rule re-enables it under the same id', () {
@@ -479,5 +538,162 @@ void main() {
     ix.setMeta('s', 'revision', 'r2');
     expect(ix.meta('s', 'revision'), 'r2');
     expect(ix.meta('t', 'revision'), isNull);
+  });
+
+  group('two connections on one file', () {
+    late Directory dir;
+    late String path;
+    late LibraryIndex a;
+    late LibraryIndex b;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('index_two_');
+      path = p.join(dir.path, 'index.db');
+      a = LibraryIndex.open(path);
+      b = LibraryIndex.open(path);
+    });
+    tearDown(() {
+      a.close();
+      b.close();
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    test('a bulk write commits batch by batch: the other connection sees it land', () {
+      // Read by the other connection from inside the write, once two full
+      // batches are behind it.
+      int? seenByOther;
+      Iterable<RemoteTrack> rows() sync* {
+        for (var i = 1; i <= LibraryIndex.kBatch * 2 + 10; i++) {
+          // (Asked for one ahead: row 2n+2 is fetched in the third batch.)
+          if (i == LibraryIndex.kBatch * 2 + 2) seenByOther = b.remoteCount('s');
+          yield rt(i, 'a/$i.flac');
+        }
+      }
+
+      a.upsertTracks('s', rows(), 'r1');
+      expect(seenByOther, LibraryIndex.kBatch * 2,
+          reason: 'one transaction for the whole write: the other connection '
+              'would wait for all of it');
+      expect(b.remoteCount('s'), LibraryIndex.kBatch * 2 + 10);
+
+      // The same for a prune: gone a batch at a time.
+      a.upsertTracks('s', [rt(1, 'a/1.flac')], 'r2');
+      expect(a.pruneUnseen('s', 'r2'), hasLength(LibraryIndex.kBatch * 2 + 9));
+      expect(b.remoteCount('s'), 1);
+    });
+
+    test('a batch ends by the clock when its rows are slow to write', () {
+      // Four rows that take 30 ms each: far from a full batch, but the
+      // first two already hold the lock longer than a batch may.
+      final seenByOther = <int>[];
+      a.inBatches([1, 2, 3, 4], (i) {
+        seenByOther.add(b.subscriptionsFor('s').length);
+        sleep(const Duration(milliseconds: 30));
+        a.addSubscription(
+            Subscription(server: 's', kind: 'album', key: 'Album $i'));
+      });
+      expect(seenByOther, [0, 0, 2, 2],
+          reason: 'what the other connection saw before each row');
+      expect(b.subscriptionsFor('s'), hasLength(4));
+    });
+
+    test('a write waits for the other connection\'s transaction instead of failing', () {
+      // The other connection is inside a write transaction when this one
+      // wants to write: it can only fail (after waiting) — and it says so
+      // with SQLite's own "busy", not with something else.
+      final wait0 = LibraryIndex.busyWait;
+      LibraryIndex.busyWait = const Duration(milliseconds: 150);
+      addTearDown(() => LibraryIndex.busyWait = wait0);
+      b.transaction(() {
+        b.setMeta('s', 'held', '1');
+        final waited = Stopwatch()..start();
+        try {
+          a.setMeta('s', 'k', 'v');
+          fail('wrote through the other connection\'s transaction');
+        } on SqliteException catch (e) {
+          expect(e.resultCode, 5);
+          expect(waited.elapsed, greaterThanOrEqualTo(LibraryIndex.busyWait));
+          expect(waited.elapsed, lessThan(const Duration(seconds: 2)));
+        }
+      });
+      // Free again: the write goes through at once.
+      a.setMeta('s', 'k', 'v');
+      expect(b.meta('s', 'k'), 'v');
+      expect(b.meta('s', 'held'), '1');
+    });
+
+    test('a snapshot reads one state, whatever the other connection commits meanwhile', () {
+      a.savePlaylist('s', 'Mix', ['/m/1.mp3']);
+      a.addSubscription(
+          const Subscription(server: 's', kind: RuleKind.playlist, key: 'Mix'));
+      final seen = a.snapshot(() {
+        final rule = a.subscriptionsFor('s').single;
+        // Renamed — the playlist and its rule, together — by the other
+        // connection, in the middle of this one's reading.
+        b.renamePlaylist('s', 'Mix', 'Mix2');
+        return (
+          rule.key,
+          a.playlistItems('s', rule.key).length,
+          a.playlists('s').single.name,
+        );
+      });
+      expect(seen, ('Mix', 1, 'Mix'));
+      // After it, the new state — and nothing is left open.
+      expect(a.subscriptionsFor('s').single.key, 'Mix2');
+      expect(a.playlistItems('s', 'Mix2'), hasLength(1));
+      a.setMeta('s', 'k', 'v');
+      expect(b.meta('s', 'k'), 'v');
+    });
+
+    test('rule edges: nothing is written when nothing changed, and what stays is not rewritten', () {
+      final id = a.addSubscription(
+          const Subscription(server: 's', kind: 'album', key: 'First'));
+      a.setSubscriptionFiles(id, 's', ['/a/1', '/a/2', '/a/3']);
+      // A raw second connection: its data_version moves whenever another
+      // connection commits a change, and only then.
+      final watch = sqlite3.open(path);
+      addTearDown(watch.close);
+      int version() => watch.select('PRAGMA data_version').first.columnAt(0) as int;
+      int rowOf(String edge) => watch
+          .select('SELECT rowid FROM subscription_files WHERE path = ?', [edge])
+          .first
+          .columnAt(0) as int;
+
+      final before = version();
+      a.setSubscriptionFiles(id, 's', ['/a/3', '/a/2', '/a/1']);
+      a.setSubscriptionFiles(id, 's', {'/a/1', '/a/2', '/a/3'});
+      expect(version(), before, reason: 'the same edges were written again');
+
+      final kept = rowOf('/a/2');
+      a.setSubscriptionFiles(id, 's', ['/a/2', '/a/9']);
+      expect(version(), isNot(before));
+      expect(a.wantedPaths('s'), {'/a/2', '/a/9'});
+      expect(rowOf('/a/2'), kept, reason: 'an edge that stays was rewritten');
+    });
+
+    test('rule edges are not written for a rule that is another one by now', () {
+      a.addSubscription(
+          const Subscription(server: 's', kind: 'album', key: 'First'));
+      final old = a.addSubscription(
+          const Subscription(server: 's', kind: 'album', key: 'Second'));
+      final rule = a.subscriptionsFor('s').last;
+      a.setSubscriptionFiles(old, 's', ['/second/1'], rule: rule);
+      expect(a.requiredBy('s', '/second/1'), 1);
+      // Removed and another added, through the other connection, since the
+      // rule was read: the new one is given the id the old one had.
+      b.removeSubscription(old);
+      final other = b.addSubscription(
+          const Subscription(server: 's', kind: 'album', key: 'Third'));
+      expect(other, old, reason: 'the premise: SQLite hands the id out again');
+
+      a.setSubscriptionFiles(old, 's', ['/second/1', '/second/2'], rule: rule);
+      expect(a.wantedPaths('s'), isEmpty,
+          reason: 'the old rule\'s files were recorded under the new rule');
+      // Cleared for a rule that is gone: also only if it is still that rule.
+      b.setSubscriptionFiles(other, 's', ['/third/1']);
+      a.setSubscriptionFiles(old, 's', const [], rule: rule);
+      expect(a.wantedPaths('s'), {'/third/1'});
+    });
   });
 }

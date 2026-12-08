@@ -4,6 +4,7 @@ library;
 export 'src/cli.dart';
 export 'src/http_transport.dart';
 export 'src/index_db.dart';
+export 'src/isolate_runner.dart';
 export 'src/models.dart';
 export 'src/planner.dart';
 export 'src/runner.dart';
