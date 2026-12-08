@@ -1,14 +1,20 @@
 // Regression test for #169 (grey screen on any non-English device language).
 //
 // The UI is built on package:material_ui, whose MaterialLocalizations is a
-// different type from package:flutter/material's. The generated
-// AppLocalizations.localizationsDelegates only carries flutter_localizations'
-// delegates (the flutter/material type), so on its own it leaves material_ui
-// widgets with English-only DefaultMaterialLocalizations — every lookup on a
-// German/French/… device threw, and in release the screen became the grey
-// ErrorWidget. appLocalizationsDelegates adds the material_ui + cupertino_ui
-// global delegates; every MaterialApp in the app and the tests must use it.
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoLocalizations;
+// different type from package:flutter/material's. Without material_ui's and
+// cupertino_ui's own global delegates its widgets are left with English-only
+// DefaultMaterialLocalizations — every lookup on a German/French/… device
+// threw, and in release the screen became the grey ErrorWidget.
+//
+// Until Flutter 3.50.2 the generated AppLocalizations.localizationsDelegates
+// carried only flutter_localizations' delegates (the flutter/material type),
+// and appLocalizationsDelegates added the right ones by hand. From 3.50.2
+// gen-l10n emits material_ui's delegate list itself, and
+// appLocalizationsDelegates is that generated list. These tests hold it to
+// that: if the generator stops emitting those delegates, they fail before a
+// release does.
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoLocalizations, GlobalCupertinoLocalizations;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mstream_music/l10n/app_localizations.dart';
@@ -52,21 +58,31 @@ void main() {
     expect(tooltip, isNot('Open navigation menu'));
   });
 
-  testWidgets('the generated list alone is NOT enough for a non-English locale',
+  test('the generated list carries the material_ui and cupertino_ui delegates',
+      () {
+    // What appLocalizationsDelegates added by hand before Flutter 3.50.2.
+    expect(
+        AppLocalizations.localizationsDelegates,
+        containsAll(<LocalizationsDelegate<dynamic>>[
+          GlobalMaterialLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ]));
+    expect(appLocalizationsDelegates,
+        same(AppLocalizations.localizationsDelegates));
+  });
+
+  testWidgets('the generated list alone is enough for a non-English locale',
       (tester) async {
-    // Two errors are reported: WidgetsApp's debug warning that the locale is
-    // not supported by every delegate, then the real assertion. The test
-    // binding collapses two into a generic "multiple exceptions" note, so
-    // capture them at the source instead of via takeException().
-    final reported = <String>[];
-    final previous = FlutterError.onError;
-    FlutterError.onError = (details) => reported.add(details.exceptionAsString());
-    try {
-      await tester.pumpWidget(
-          probe(const Locale('de'), AppLocalizations.localizationsDelegates));
-    } finally {
-      FlutterError.onError = previous;
-    }
-    expect(reported.join(' '), contains('No MaterialLocalizations found'));
+    // It was not before Flutter 3.50.2: this probe threw "No
+    // MaterialLocalizations found". A failure here means the generator has
+    // dropped material_ui's delegates again, and appLocalizationsDelegates
+    // has to add them back.
+    await tester.pumpWidget(
+        probe(const Locale('de'), AppLocalizations.localizationsDelegates));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final tooltip = tester.widget<Text>(find.byType(Text)).data!.split('|').first;
+    expect(tooltip, isNotEmpty);
+    expect(tooltip, isNot('Open navigation menu'));
   });
 }
