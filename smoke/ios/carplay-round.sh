@@ -21,11 +21,15 @@ xcrun simctl terminate "$UDID" mstream.music 2>/dev/null; xcrun simctl install "
 xcrun simctl launch "$UDID" mstream.music --vm-service-port=$PORT --disable-service-auth-codes >/dev/null; sleep 10
 ISO=$(curl -s --max-time 5 "${VM}getVM" | python3 -c "import sys,json; print(json.load(sys.stdin)['result']['isolates'][0]['id'])")
 ISOQ=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$ISO")
+# The VM service puts the hook's answer, {"ok": true, "result": …}, in a "result" of its own: cpx unwraps both.
+# A failed answer ({"ok": false, "error": …}) is left whole so the caller's FAIL line shows it.
 cpx(){ local extra=""; if [ -n "${2:-}" ]; then case "$1" in siri) extra="&query=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$2")";; *) extra="&index=$2";; esac; fi
   curl -s --max-time 40 "${VM}ext.mstream.carplay?isolateId=${ISOQ}&action=$1${extra}" | python3 -c "import sys,json
 raw=sys.stdin.read()
 try:
-    d=json.loads(raw); r=d.get('result', d); print(json.dumps(r if isinstance(r,(dict,list)) else d, ensure_ascii=False))
+    d=json.loads(raw); r=d.get('result', d)
+    if isinstance(r,dict) and r.get('ok') is True and 'result' in r: r=r['result']
+    print(json.dumps(r if isinstance(r,(dict,list)) else d, ensure_ascii=False))
 except Exception: print('{}')"; }
 field(){ python3 -c "import sys,json; d=json.loads(sys.argv[1]); v=d
 for k in sys.argv[2].split('.'): v=v.get(k) if isinstance(v,dict) else None
@@ -38,7 +42,9 @@ echo; echo ">>> Click the mStream icon in the Simulator's CarPlay window now (wa
 i=0; while [ $i -lt 180 ]; do [ "$(field "$(cpx state)" connected)" = "True" ] && break; sleep 2; i=$((i+2)); done
 [ "$(field "$(cpx state)" connected)" = "True" ] || { fail "CarPlay scene never connected"; log "== $PASS pass, $FAIL fail"; exit 1; }
 S=$(cpx state); echo "$S" | grep -q '"Shuffle All"' && pass "root list" || fail "root list: $S"; shot root
-cpx tap 3 >/dev/null; sleep 3; S=$(cpx state); [ "$(field "$S" title)" = "Albums" ] && pass "Albums ($(echo "$S" | grep -o '"items": \[[^]]*' | tr -cd ',' | wc -c | tr -d ' ') rows)" || fail "Albums: $S"; shot albums
+# Albums by its label (the root list's rows move when it gains an entry); row 3 if the label is not there
+AL=$(python3 -c "import sys,json; print(json.loads(sys.argv[1]).get('items',[]).index('Albums'))" "$S" 2>/dev/null)
+cpx tap "${AL:-3}" >/dev/null; sleep 3; S=$(cpx state); [ "$(field "$S" title)" = "Albums" ] && pass "Albums ($(echo "$S" | grep -o '"items": \[[^]]*' | tr -cd ',' | wc -c | tr -d ' ') rows)" || fail "Albums: $S"; shot albums
 cpx tap 0 >/dev/null; sleep 3; S=$(cpx state); [ "$(field "$S" depth)" = "3" ] && pass "album opened: $(field "$S" title)" || fail "album: $S"
 cpx tap 0 >/dev/null; sleep 6; S=$(cpx state); [ "$(field "$S" top)" = "CPNowPlayingTemplate" ] && pass "track played → Now Playing" || fail "Now Playing: $S"; shot nowplaying
 cpx upnext >/dev/null; sleep 3; S=$(cpx state); [ "$(field "$S" title)" = "Queue" ] && pass "Up Next → Queue" || fail "Queue: $S"; shot queue
