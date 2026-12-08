@@ -18,9 +18,14 @@ class ManifestPage {
         revision: j['revision'] as String,
         scanning: j['scanning'] == true,
         next: (j['next'] as num?)?.toInt(),
+        // An entry whose path could leave the music folder is not indexed
+        // at all (see [isSafeDataPath]): nothing downstream ever sees it.
         entries: [
           for (final e in (j['entries'] as List? ?? const []))
-            RemoteTrack.fromManifestEntry((e as Map).cast<String, dynamic>()),
+            if (RemoteTrack.fromManifestEntry(
+                    (e as Map).cast<String, dynamic>())
+                case final t when isSafeDataPath(t.path))
+              t,
         ],
       );
 }

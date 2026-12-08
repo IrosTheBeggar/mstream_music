@@ -34,9 +34,41 @@ void main() {
     db.execute('PRAGMA user_version = 1');
     expect(db.select("SELECT 1 FROM sqlite_master WHERE name = 'outbox'"), isEmpty);
     LibraryIndex.migrate(db);
-    expect(db.select('PRAGMA user_version').first.columnAt(0), 2);
+    expect(db.select('PRAGMA user_version').first.columnAt(0), kSchemaVersion);
     expect(db.select("SELECT 1 FROM sqlite_master WHERE name = 'outbox'"), isNotEmpty);
     db.close();
+  });
+
+  test('a v2 index gains the lyrics flag, and walks the manifest again to fill it', () {
+    final db = sqlite3.openInMemory();
+    for (final s in upgradeStatements(0, to: 2)) {
+      db.execute(s);
+    }
+    db.execute('PRAGMA user_version = 2');
+    db.execute("INSERT INTO meta (server, key, value) VALUES ('s', 'revision', 'r9')");
+    db.execute("INSERT INTO meta (server, key, value) VALUES ('s', 'imported', '4')");
+    db.execute("INSERT INTO remote_tracks (server, id, path, title, seen_rev) VALUES ('s', 1, '/m/a.mp3', 'A', 'r9')");
+    LibraryIndex.migrate(db);
+    expect(db.select('PRAGMA user_version').first.columnAt(0), 3);
+    expect(db.select('SELECT has_lyrics FROM remote_tracks').single['has_lyrics'], isNull);
+    expect(db.select('SELECT seen_rev FROM remote_tracks').single['seen_rev'], isNull,
+        reason: 'so the walk that follows prunes whatever it does not list again');
+    expect(db.select("SELECT key FROM meta").map((r) => r['key']), ['imported'],
+        reason: 'only the revision is forgotten');
+    db.close();
+
+    // Fresh rows carry the flag through to the offline lists.
+    ix.upsertTracks('s', [
+      RemoteTrack.fromManifestEntry({'filepath': 'm/a.mp3', 'id': 1,
+        'metadata': {'title': 'A', 'has-lyrics': true}}),
+      RemoteTrack.fromManifestEntry({'filepath': 'm/b.mp3', 'id': 2,
+        'metadata': {'title': 'B', 'has-lyrics': false}}),
+      RemoteTrack.fromManifestEntry({'filepath': 'm/c.mp3', 'id': 3, 'metadata': {'title': 'C'}}),
+    ], 'r1');
+    expect(ix.remoteTrack('s', '/m/a.mp3')!.hasLyrics, isTrue);
+    expect(ix.remoteTrack('s', '/m/b.mp3')!.hasLyrics, isFalse);
+    expect(ix.remoteTrack('s', '/m/c.mp3')!.hasLyrics, isFalse);
+    expect(ix.remoteTrack('s', '/m/a.mp3')!.withRating(4).hasLyrics, isTrue);
   });
 
   group('lists', () {
@@ -118,6 +150,50 @@ void main() {
       ix.deletePlaylist('s', 'Newer');
       expect(ix.playlists('s'), isEmpty);
       expect(ix.playlistItems('s', 'Newer'), isEmpty);
+    });
+
+    test('a Keep offline rule follows its playlist through a rename and ends with it', () {
+      List<(String, String)> rules() => [
+            for (final r in ix.subscriptionsFor('s'))
+              if (r.kind == RuleKind.playlist) (r.key, r.quality)
+          ];
+      ix.savePlaylist('s', 'Road trip', ['/m/a.mp3']);
+      ix.savePlaylist('s', 'Other', ['/m/b.mp3']);
+      final id = ix.addSubscription(
+          const Subscription(server: 's', kind: RuleKind.playlist, key: 'Road trip'));
+      ix.addSubscription(const Subscription(
+          server: 's', kind: RuleKind.playlist, key: 'Road trip', quality: 'opus-96'));
+      ix.addSubscription(
+          const Subscription(server: 's', kind: RuleKind.playlist, key: 'Other'));
+      // An album that happens to share the name is another rule entirely.
+      ix.addSubscription(
+          const Subscription(server: 's', kind: RuleKind.album, key: 'Road trip'));
+      ix.setSubscriptionFiles(id, 's', ['/m/a.mp3']);
+      // A rule a deleted playlist left behind under the name about to be taken.
+      ix.addSubscription(const Subscription(
+          server: 's', kind: RuleKind.playlist, key: 'Road trip 2026'));
+
+      ix.renamePlaylist('s', 'Road trip', 'Road trip 2026');
+      expect(rules(), unorderedEquals([
+        ('Road trip 2026', 'original'),
+        ('Road trip 2026', 'opus-96'),
+        ('Other', 'original'),
+      ]));
+      expect(ix.subscriptionsFor('s').firstWhere((r) => r.id == id).key, 'Road trip 2026',
+          reason: 'the rule itself moved, so its edges did too');
+      expect(ix.requiredBy('s', '/m/a.mp3'), 1);
+      expect(ix.subscriptionsFor('s').where((r) => r.kind == RuleKind.album).single.key, 'Road trip');
+      // Another server's rules are not touched.
+      ix.addSubscription(
+          const Subscription(server: 't', kind: RuleKind.playlist, key: 'Other'));
+
+      ix.deletePlaylist('s', 'Road trip 2026');
+      expect(rules(), [('Other', 'original')]);
+      expect(ix.requiredBy('s', '/m/a.mp3'), 0);
+      ix.deletePlaylist('s', 'Other');
+      expect(rules(), isEmpty);
+      expect(ix.subscriptionsFor('t').single.key, 'Other');
+      expect(ix.subscriptionsFor('s').single.kind, RuleKind.album);
     });
   });
 

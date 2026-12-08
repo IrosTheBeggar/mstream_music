@@ -93,8 +93,8 @@ class LibraryIndex {
     final upsert = _db.prepare('''
       INSERT INTO remote_tracks (server, id, path, size, modified, hash, audio_hash,
         hash_v, album_id, artist_id, art, created_at, title, artist, album, track,
-        disc, year, duration, format, genres, rating, seen_rev)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        disc, year, duration, format, genres, rating, has_lyrics, seen_rev)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (server, id) DO UPDATE SET
         path = excluded.path, size = excluded.size, modified = excluded.modified,
         hash = excluded.hash, audio_hash = excluded.audio_hash, hash_v = excluded.hash_v,
@@ -102,7 +102,8 @@ class LibraryIndex {
         created_at = excluded.created_at, title = excluded.title, artist = excluded.artist,
         album = excluded.album, track = excluded.track, disc = excluded.disc,
         year = excluded.year, duration = excluded.duration, format = excluded.format,
-        genres = excluded.genres, rating = excluded.rating, seen_rev = excluded.seen_rev
+        genres = excluded.genres, rating = excluded.rating,
+        has_lyrics = excluded.has_lyrics, seen_rev = excluded.seen_rev
     ''');
     try {
       transaction(() {
@@ -112,7 +113,7 @@ class LibraryIndex {
             server, t.id, t.path, t.size, t.modified, t.hash, t.audioHash,
             t.hashV, t.albumId, t.artistId, t.art, t.createdAt, t.title,
             t.artist, t.album, t.track, t.disc, t.year, t.duration, t.format,
-            jsonEncode(t.genres), t.rating, rev,
+            jsonEncode(t.genres), t.rating, t.hasLyrics ? 1 : 0, rev,
           ]);
         }
       });
@@ -301,6 +302,16 @@ class LibraryIndex {
         }
       });
 
+  /// Where each original-quality copy of [server] is recorded to be, by
+  /// data path — what a walk of the download tree is compared with.
+  Map<String, String> localPaths(String server) => {
+        for (final r in _db.select(
+            'SELECT path, local_path FROM local_files WHERE server = ? '
+            "AND quality = 'original'",
+            [server]))
+          r['path'] as String: r['local_path'] as String
+      };
+
   /// Every local-copy row of [server] — the planner's input.
   List<LocalFile> localFilesAll(String server) => [
         for (final r in _db.select(
@@ -314,6 +325,15 @@ class LibraryIndex {
           'UPDATE local_files SET state = ?, error = ? '
           'WHERE server = ? AND path = ? AND quality = ?',
           [state, error, server, path, quality]);
+
+  /// Points a row at [localPath] — where its file is now that the download
+  /// location (or, on iOS, the app's container) moved.
+  void relocateLocal(String server, String path, String localPath,
+          {String quality = 'original'}) =>
+      _db.execute(
+          'UPDATE local_files SET local_path = ? '
+          'WHERE server = ? AND path = ? AND quality = ?',
+          [p.normalize(localPath), server, path, quality]);
 
   void removeLocal(String server, String path, {String quality = 'original'}) =>
       _db.execute(
@@ -345,8 +365,14 @@ class LibraryIndex {
     _db.execute(
         'DELETE FROM local_files WHERE (? IS NULL OR server = ?) '
         'AND substr(local_path, 1, ?) = ?',
-        [server, server, prefix.length, prefix]);
+        [server, server, _chars(prefix), prefix]);
   }
+
+  /// The length SQLite's `substr` counts in: characters (code points), not
+  /// the UTF-16 units of [String.length] — they differ for an emoji or any
+  /// other character outside the basic plane, and a prefix measured the
+  /// Dart way then matches nothing.
+  static int _chars(String s) => s.runes.length;
 
   int localCount(String server, {String? origin, String? state}) => _db.select(
       'SELECT COUNT(*) AS n FROM local_files WHERE server = ? '
@@ -479,6 +505,17 @@ class LibraryIndex {
       'EXISTS (SELECT 1 FROM local_files lf WHERE lf.server = $t.server '
       "AND lf.path = $t.path AND lf.state = 'ok')";
 
+  /// Whether the offline browser has anything to show for [server]: a track
+  /// the manifest lists with a usable copy on this device. Asked from the
+  /// local side, so it is quick with nothing downloaded and with everything.
+  bool hasOfflineTracks(String server) =>
+      _db.select(
+          'SELECT EXISTS (SELECT 1 FROM local_files lf '
+          'JOIN remote_tracks rt ON rt.server = lf.server AND rt.path = lf.path '
+          "WHERE lf.server = ? AND lf.state = 'ok') AS n",
+          [server]).first['n'] ==
+      1;
+
   List<AlbumRow> albums(String server, {bool localOnly = false}) => [
         for (final r in _db.select(
             localOnly
@@ -536,13 +573,15 @@ class LibraryIndex {
     final n = prefix.length;
     final dirs = <String>{};
     final files = <RemoteTrack>[];
-    // Prefix by substr, not LIKE: paths may contain '%' and '_'.
+    // Prefix by substr, not LIKE: paths may contain '%' and '_'. substr
+    // takes the length in characters ([_chars]); the Dart substring below
+    // takes it in UTF-16 units.
     for (final r in _db.select(
         'SELECT rt.* FROM remote_tracks rt WHERE rt.server = ? '
         'AND substr(rt.path, 1, ?) = ? '
         '${localOnly ? 'AND ${_hasCopy('rt')} ' : ''}'
         'ORDER BY rt.path',
-        [server, n, prefix])) {
+        [server, _chars(prefix), prefix])) {
       final rest = (r['path'] as String).substring(n);
       final slash = rest.indexOf('/');
       if (slash < 0) {
@@ -565,7 +604,7 @@ class LibraryIndex {
           'AND substr(rt.path, 1, ?) = ? '
           '${localOnly ? 'AND ${_hasCopy('rt')} ' : ''}'
           'ORDER BY rt.path',
-          [server, prefix.length, prefix]))
+          [server, _chars(prefix), prefix]))
         RemoteTrack.fromRow(r)
     ];
   }
@@ -629,12 +668,17 @@ class LibraryIndex {
       'EXISTS (SELECT 1 FROM local_files lf WHERE lf.server = $i.server '
       "AND lf.path = $i.path AND lf.state = 'ok')";
 
+  /// With [localOnly], the playlists with a slot that can play here — and
+  /// the ones with no slots at all: an empty playlist hides nothing, and
+  /// one just created offline has to show up to be added to.
   List<PlaylistRow> playlists(String server, {bool localOnly = false}) => [
         for (final r in _db.select(
             'SELECT p.id, p.name FROM remote_playlists p WHERE p.server = ? '
-            '${localOnly ? 'AND EXISTS (SELECT 1 FROM remote_playlist_items i '
+            '${localOnly ? 'AND (EXISTS (SELECT 1 FROM remote_playlist_items i '
                 'WHERE i.server = p.server AND i.playlist_id = p.id '
-                'AND ${_slotHasCopy('i')}) ' : ''}'
+                'AND ${_slotHasCopy('i')}) '
+                'OR NOT EXISTS (SELECT 1 FROM remote_playlist_items i '
+                'WHERE i.server = p.server AND i.playlist_id = p.id)) ' : ''}'
             'ORDER BY p.name COLLATE NOCASE',
             [server]))
           PlaylistRow(id: r['id'] as String, name: r['name'] as String)
@@ -783,6 +827,10 @@ class LibraryIndex {
         }
       });
 
+  /// Renames playlist [oldName] — and its Keep offline rule with it. A rule
+  /// is keyed on the playlist's name (the server puts no id on the wire), so
+  /// one left under the old name would expand to nothing on the next run and
+  /// the files only it pinned would go to the trash.
   void renamePlaylist(String server, String oldName, String newName) =>
       transaction(() {
         _db.execute(
@@ -792,14 +840,32 @@ class LibraryIndex {
             'UPDATE remote_playlist_items SET playlist_id = ? '
             'WHERE server = ? AND playlist_id = ?',
             [newName, server, oldName]);
+        if (oldName == newName) return;
+        // A rule already under the new name (left by a playlist deleted
+        // before rules followed deletions) gives way, quality by quality:
+        // the key is unique per quality.
+        _db.execute(
+            'DELETE FROM subscriptions WHERE server = ? AND kind = ? AND key = ? '
+            'AND quality IN (SELECT quality FROM subscriptions '
+            'WHERE server = ? AND kind = ? AND key = ?)',
+            [server, RuleKind.playlist, newName, server, RuleKind.playlist, oldName]);
+        _db.execute(
+            'UPDATE subscriptions SET key = ? WHERE server = ? AND kind = ? AND key = ?',
+            [newName, server, RuleKind.playlist, oldName]);
       });
 
+  /// Deletes playlist [name] and its Keep offline rule: a rule without its
+  /// playlist pins nothing, and would silently keep the next playlist given
+  /// that name.
   void deletePlaylist(String server, String name) => transaction(() {
         _db.execute(
             'DELETE FROM remote_playlist_items WHERE server = ? AND playlist_id = ?',
             [server, name]);
         _db.execute('DELETE FROM remote_playlists WHERE server = ? AND id = ?',
             [server, name]);
+        _db.execute(
+            'DELETE FROM subscriptions WHERE server = ? AND kind = ? AND key = ?',
+            [server, RuleKind.playlist, name]);
       });
 
   // ── outbox ────────────────────────────────────────────────────────────

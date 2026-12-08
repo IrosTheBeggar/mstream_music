@@ -51,8 +51,9 @@ class Plan {
   final List<String> conflicts;
   final int unchanged;
 
-  /// Bytes the transfers need, counting a replace's old copy too (it sits in
-  /// the trash until the sweep).
+  /// Bytes the transfers need: the new copies. A replace's old copy is not
+  /// added — it is already on the disk the free-space probe measured, and
+  /// moving it to the trash takes no room.
   final int bytesNeeded;
 
   /// What was planned: [Quality.original] or a [Tier] id. One plan per
@@ -168,13 +169,13 @@ Plan plan({
     } else if (tier == null && l.hash == null) {
       if (r.size != null && l.size != null && r.size != l.size) {
         replaces.add(r);
-        bytes += (r.size ?? 0) + (l.size ?? 0);
+        bytes += r.size ?? 0;
       } else {
         adoptions.add(Adoption(r, l));
       }
     } else if (_changed(r, l, options, tier)) {
       replaces.add(r);
-      bytes += needed(r) + (l.size ?? 0);
+      bytes += needed(r);
     } else {
       unchanged++;
     }

@@ -6,6 +6,32 @@ int? _int(Object? v) => v is num ? v.toInt() : null;
 double? _double(Object? v) => v is num ? v.toDouble() : null;
 String? _str(Object? v) => v is String ? v : null;
 
+final RegExp _separators = RegExp(r'[/\\]');
+
+/// Whether [path] is a data path the mirror may turn into a file under one
+/// of its roots: `/<vpath>/<rel>`, no `.` or `..` segment (by either
+/// separator, so a backslash cannot smuggle one in on Windows) and no NUL.
+/// The manifest is the server's word; a path that fails this never reaches
+/// the index, so a server cannot name a file outside the music folder.
+bool isSafeDataPath(String path) {
+  if (path.length < 2 || !path.startsWith('/') || path.contains('\u0000')) {
+    return false;
+  }
+  for (final seg in path.split(_separators)) {
+    if (seg == '.' || seg == '..') return false;
+  }
+  return true;
+}
+
+/// Whether [name] is a bare file name — what an album-art file must be to
+/// be cached under the art folder.
+bool isSafeFileName(String name) =>
+    name.isNotEmpty &&
+    name != '.' &&
+    name != '..' &&
+    !name.contains(_separators) &&
+    !name.contains('\u0000');
+
 /// One track as the server's manifest describes it. `path` is the app's
 /// data path — `'/<vpath>/<rel>'` with the leading slash the browser,
 /// queue extras and download tree all use — so it joins directly against
@@ -34,6 +60,10 @@ class RemoteTrack {
   final List<String> genres;
   final int? rating;
 
+  /// The server has lyrics for the track (`has-lyrics`): the app's lyrics
+  /// button follows it.
+  final bool hasLyrics;
+
   const RemoteTrack({
     required this.id,
     required this.path,
@@ -56,6 +86,7 @@ class RemoteTrack {
     this.format,
     this.genres = const [],
     this.rating,
+    this.hasLyrics = false,
   });
 
   /// The same row with the caller's [rating] (the rated list is fresher
@@ -65,7 +96,7 @@ class RemoteTrack {
         audioHash: audioHash, hashV: hashV, albumId: albumId, artistId: artistId,
         art: art, createdAt: createdAt, title: title, artist: artist, album: album,
         track: track, disc: disc, year: year, duration: duration, format: format,
-        genres: genres, rating: rating,
+        genres: genres, rating: rating, hasLyrics: hasLyrics,
       );
 
   /// Parses one `entries[]` element of `POST /api/v1/sync/manifest`: the lite
@@ -84,7 +115,7 @@ class RemoteTrack {
       hashV: _int(e['hash-v']),
       albumId: _int(e['album-id']),
       artistId: _int(e['artist-id']),
-      art: _str(m['album-art']),
+      art: _artName(m['album-art']),
       createdAt: _str(e['created-at']),
       title: _str(m['title']),
       artist: _str(m['artist']),
@@ -96,8 +127,14 @@ class RemoteTrack {
       format: _str(e['format']),
       genres: [for (final g in (m['genres'] as List?) ?? const []) '$g'],
       rating: _int(m['rating']),
+      hasLyrics: m['has-lyrics'] == true,
     );
   }
+
+  /// The cover's content-addressed file name, or null for anything that is
+  /// not a bare file name.
+  static String? _artName(Object? v) =>
+      v is String && isSafeFileName(v) ? v : null;
 
   factory RemoteTrack.fromRow(Map<String, Object?> r) => RemoteTrack(
         id: r['id'] as int,
@@ -121,10 +158,14 @@ class RemoteTrack {
         format: _str(r['format']),
         genres: [for (final g in jsonDecode(r['genres'] as String? ?? '[]')) '$g'],
         rating: _int(r['rating']),
+        hasLyrics: r['has_lyrics'] == 1,
       );
 }
 
-/// Lifecycle of a local copy.
+/// Lifecycle of a local copy. `ok` is a file on this device; `failed` a
+/// transfer that did not land (with its error); `stale` a mirror-owned copy
+/// whose file is no longer where it belongs — the row stays so the copy
+/// keeps its owner, and the next run fetches it again or lets it go.
 abstract final class LocalState {
   static const pending = 'pending';
   static const downloading = 'downloading';
@@ -233,6 +274,11 @@ class SyncRun {
   final int bytes;
   final String? error;
 
+  /// Transfers the run planned but was not allowed to make
+  /// (`MirrorConfig.transfers` off: Wi-Fi only, no Wi-Fi). Known only to
+  /// the caller of the run — not stored, so 0 on a row read back.
+  final int pending;
+
   const SyncRun({
     this.id,
     required this.server,
@@ -248,6 +294,7 @@ class SyncRun {
     this.conflicts = 0,
     this.bytes = 0,
     this.error,
+    this.pending = 0,
   });
 
   factory SyncRun.fromRow(Map<String, Object?> r) => SyncRun(

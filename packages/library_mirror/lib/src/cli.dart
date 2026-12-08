@@ -26,9 +26,16 @@ ArgParser buildParser() => ArgParser()
   ..addOption('name',
       abbr: 'n', help: 'Local name of the server (default: its host)')
   ..addOption('token',
-      abbr: 't', help: 'Token from a previous sign-in (public mode: omit)')
-  ..addOption('user', abbr: 'u', help: 'Sign in as this user (with --password)')
-  ..addOption('password')
+      abbr: 't',
+      help: 'Token from a previous sign-in (public mode: omit). Better '
+          'given as \$MSTREAM_TOKEN: an argument shows in the process list')
+  ..addOption('user',
+      abbr: 'u',
+      help: 'Sign in as this user, with the password in \$MSTREAM_PASSWORD')
+  ..addOption('password',
+      help: 'The password as an argument — visible to every user of the '
+          'machine in the process list and kept in the shell history; '
+          'prefer \$MSTREAM_PASSWORD')
   ..addOption('index', help: 'Index database (default: <dest>/.mstream-index.db)')
   ..addMultiOption('keep',
       abbr: 'k',
@@ -83,9 +90,13 @@ String summarize(SyncRun run) => run.error != null
 /// for a transcoded tier); every later invocation is just `--server …
 /// --dest …`. [client], [out] and [err] are for tests.
 Future<int> runCli(List<String> args,
-    {http.Client? client, StringSink? out, StringSink? err}) async {
+    {http.Client? client,
+    StringSink? out,
+    StringSink? err,
+    Map<String, String>? environment}) async {
   final o = out ?? stdout;
   final e = err ?? stderr;
+  final env = environment ?? Platform.environment;
   final parser = buildParser();
   final ArgResults r;
   try {
@@ -155,10 +166,13 @@ Future<int> runCli(List<String> args,
     }
 
     final user = r['user'] as String?;
+    // The secrets come from the environment when they are not arguments.
     final server = user != null
-        ? await MirrorServer.login(base, user, (r['password'] as String?) ?? '',
+        ? await MirrorServer.login(base, user,
+            (r['password'] as String?) ?? env['MSTREAM_PASSWORD'] ?? '',
             client: c)
-        : MirrorServer(base, token: r['token'] as String?);
+        : MirrorServer(base,
+            token: (r['token'] as String?) ?? env['MSTREAM_TOKEN']);
 
     final cfg = MirrorConfig.under(dest, name,
         artRoot: p.join(dest, 'art', name),

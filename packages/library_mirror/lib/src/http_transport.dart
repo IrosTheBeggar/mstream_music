@@ -112,11 +112,17 @@ class HttpManifestClient implements ManifestClient {
 /// request, guarded by `If-Range` on the server's mtime so a file that
 /// changed meanwhile comes back whole; the server's answer decides between
 /// appending (206), starting over (200) and dropping the partial (anything
-/// else).
+/// else). Without an mtime there is nothing to guard the range with, so
+/// the partial is not trusted: the transfer starts over.
+///
+/// A transfer that stops delivering bytes for [stall] fails instead of
+/// hanging the run: the bytes that arrived stay for the next one.
 class HttpDownloader implements Downloader {
   final MirrorServer server;
   final http.Client client;
-  HttpDownloader(this.server, this.client);
+  final Duration stall;
+  HttpDownloader(this.server, this.client,
+      {this.stall = const Duration(seconds: 60)});
 
   @override
   Future<void> download(String path, String destination,
@@ -125,14 +131,12 @@ class HttpDownloader implements Downloader {
     final req = http.Request(
         'GET', tier == null ? server.media(path) : server.transcode(path, tier));
     var offset = 0;
-    if (tier == null && await file.exists()) {
+    if (tier == null && modified != null && await file.exists()) {
       offset = await file.length();
       if (offset > 0) {
         req.headers['Range'] = 'bytes=$offset-';
-        if (modified != null) {
-          req.headers['If-Range'] = HttpDate.format(
-              DateTime.fromMillisecondsSinceEpoch(modified, isUtc: true));
-        }
+        req.headers['If-Range'] = HttpDate.format(
+            DateTime.fromMillisecondsSinceEpoch(modified, isUtc: true));
       }
     }
     final res = await client.send(req).timeout(_timeout);
@@ -149,7 +153,7 @@ class HttpDownloader implements Downloader {
     final sink =
         file.openWrite(mode: resume ? FileMode.append : FileMode.write);
     try {
-      await sink.addStream(res.stream);
+      await sink.addStream(res.stream.timeout(stall));
     } catch (_) {
       // The bytes that arrived stay on disk for a later resume; the sink is
       // already dead, so close it quietly and surface the transfer error.

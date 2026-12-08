@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -150,6 +151,31 @@ void main() {
     seen.clear();
     await d.download('/music/1.mp3', dest, tier: const Tier('opus', 96), modified: mtime);
     expect(seen.single.containsKey('Range'), isFalse);
+
+    // Nor does an original without an mtime to guard the range with: bytes
+    // that cannot be checked against the file's version are not built on.
+    File(dest).writeAsStringSync('0123');
+    seen.clear();
+    await d.download('/music/1.mp3', dest);
+    expect(seen.single.containsKey('Range'), isFalse);
+    expect(File(dest).readAsStringSync(), '0123456789');
+  });
+
+  test('a transfer that stops delivering fails instead of hanging; what arrived stays', () async {
+    final tmp = Directory.systemTemp.createTempSync('http_stall_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final c = MockClient.streaming((r, _) async => http.StreamedResponse(
+        () async* {
+          yield utf8.encode('0123');
+          await Future<void>.delayed(const Duration(seconds: 1));
+          yield utf8.encode('456789');
+        }(),
+        200));
+    final dest = p.join(tmp.path, 'x.part');
+    final d = HttpDownloader(server, c, stall: const Duration(milliseconds: 100));
+    await expectLater(d.download('/music/1.mp3', dest, modified: 1),
+        throwsA(isA<TimeoutException>()));
+    expect(File(dest).readAsStringSync(), '0123');
   });
 
   test('lists: albums, artists, genres, playlists (getall + load), rated', () async {

@@ -39,12 +39,13 @@ void main() {
       expect(p.hasWork, isTrue);
     });
 
-    test('a size or mtime difference is a replace, counted with headroom for both copies', () {
+    test('a size or mtime difference is a replace, sized as the new copy alone', () {
       final p = run(
           remote: [rt('/m/a', size: 1500), rt('/m/b', modified: t0 + 60 * 60 * 1000 * 5)],
           local: [lf('/m/a'), lf('/m/b')]);
       expect(p.replaces.map((t) => t.path), unorderedEquals(['/m/a', '/m/b']));
-      expect(p.bytesNeeded, 1500 + 1000 + 1000 + 1000);
+      // The old copies are already on the disk the free-space probe measures.
+      expect(p.bytesNeeded, 1500 + 1000);
       expect(p.unchanged, 0);
     });
 
@@ -208,7 +209,7 @@ void main() {
         src('/m/c', size: 5),
       ], local: [copy('/m/a'), copy('/m/b'), copy('/m/c', size: 999)], quality: q);
       expect(p.replaces.map((t) => t.path), unorderedEquals(['/m/a', '/m/b']));
-      expect(p.bytesNeeded, 2 * (1200000 + 777));
+      expect(p.bytesNeeded, 2 * 1200000);
       expect(p.unchanged, 1);
     });
 

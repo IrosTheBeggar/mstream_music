@@ -160,6 +160,33 @@ void main() {
     expect(err.toString(), contains('a quality is original or <codec>-<kbps>'));
   });
 
+  test('the password and the token can come from the environment instead of the arguments', () async {
+    final tmp = Directory.systemTemp.createTempSync('cli_env_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final srv = FakeMStream();
+    final logins = <Map<String, String>>[];
+    final tokens = <String?>[];
+    final client = MockClient((r) async {
+      if (r.url.path.endsWith('/auth/login')) {
+        logins.add(r.bodyFields);
+        return http.Response(jsonEncode({'token': 'jwt'}), 200);
+      }
+      if (r.url.path.endsWith('/sync/manifest')) tokens.add(r.headers['x-access-token']);
+      return srv.handle(r);
+    });
+    Future<int> run(List<String> args, Map<String, String> env) => runCli(
+        ['--server', 'http://h', '--dest', tmp.path, '--quiet', ...args],
+        client: client, out: StringBuffer(), err: StringBuffer(), environment: env);
+
+    expect(await run(['--user', 'paul'], {'MSTREAM_PASSWORD': 'from-env'}), CliExit.ok);
+    expect(logins.single, {'username': 'paul', 'password': 'from-env'});
+    expect(await run(['--user', 'paul', '--password', 'typed'], {'MSTREAM_PASSWORD': 'from-env'}),
+        CliExit.ok);
+    expect(logins.last['password'], 'typed', reason: 'an argument still wins');
+    expect(await run([], {'MSTREAM_TOKEN': 'env-token'}), CliExit.ok);
+    expect(tokens.last, 'env-token');
+  });
+
   test('an unreachable server is a fatal exit with the reason on stderr', () async {
     final tmp = Directory.systemTemp.createTempSync('cli_');
     addTearDown(() => tmp.deleteSync(recursive: true));

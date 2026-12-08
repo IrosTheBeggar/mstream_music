@@ -51,6 +51,13 @@ class FakeManifest implements ManifestClient {
   }
 }
 
+/// What an Ogg file ends with: a page header ('OggS', version 0) flagged
+/// end-of-stream.
+const List<int> oggEnd = [0x4f, 0x67, 0x67, 0x53, 0x00, 0x04];
+
+/// [body] as the fake's Opus transcode holds it: with the Ogg ending.
+String ended(String body) => '$body${String.fromCharCodes(oggEnd)}';
+
 class FakeDownloader implements Downloader {
   final FakeServer server;
   final List<String> calls = [];
@@ -58,6 +65,10 @@ class FakeDownloader implements Downloader {
   final Set<String> failFor = {};
   final Set<String> corruptFor = {};
   final Set<String> emptyFor = {};
+  /// Paths whose Opus transcode stops short: no end-of-stream page.
+  final Set<String> truncatedFor = {};
+  /// Runs first in every call; may throw.
+  void Function(String path)? before;
   /// Paths whose transfer dies halfway: half the bytes land, then an error.
   final Set<String> partialFor = {};
   /// Paths a call found a partial for, with its length — a resume.
@@ -68,15 +79,22 @@ class FakeDownloader implements Downloader {
   Future<void> download(String path, String destination,
       {bool requiresWiFi = false, Tier? tier, int? modified}) async {
     calls.add(path);
+    before?.call(path);
     if (tier != null) tiers[path] = tier;
     if (failFor.contains(path)) throw const SocketException('boom');
     final (bytes, _) = server.files[path]!;
-    // A transcode is other bytes of another length: the tier's name in front.
+    // A transcode is other bytes of another length: the tier's name in front
+    // — and, in an Ogg container, the stream's ending behind.
     final out = tier == null
         ? bytes
         : emptyFor.contains(path)
             ? <int>[]
-            : [...utf8.encode('${tier.id}:'), ...bytes];
+            : [
+                ...utf8.encode('${tier.id}:'),
+                ...bytes,
+                if (tier.extension == 'ogg' && !truncatedFor.contains(path))
+                  ...oggEnd,
+              ];
     final body = corruptFor.contains(path) ? [...out, 0] : out;
     final dest = File(destination);
     final have = await dest.exists() ? await dest.length() : 0;
@@ -101,8 +119,18 @@ void main() {
   late MirrorConfig cfg;
   DateTime clock = DateTime(2026, 9, 12, 12);
 
-  MirrorRunner runner({Future<int?> Function(String)? freeSpace}) => MirrorRunner(
-      index: ix, manifest: manifest, downloader: dl, freeSpace: freeSpace, now: () => clock);
+  MirrorRunner runner(
+          {Future<int?> Function(String)? freeSpace,
+          Future<String?> Function(String, String)? nameProblem,
+          LibraryListsClient? lists}) =>
+      MirrorRunner(
+          index: ix,
+          manifest: manifest,
+          downloader: dl,
+          freeSpace: freeSpace,
+          nameProblem: nameProblem,
+          lists: lists,
+          now: () => clock);
 
   String local(String path) => cfg.localPathFor(path);
   String read(String path) => File(local(path)).readAsStringSync();
@@ -229,6 +257,8 @@ void main() {
     File(manualPath).writeAsStringSync('one');
     ix.upsertLocal(LocalFile(server: 's', path: '/music/A/1.mp3', localPath: manualPath,
         state: LocalState.ok, origin: LocalOrigin.manual, size: 3, mtime: 1700000000000));
+    // A download of a file the server does not list (any more).
+    File(local('/music/A/user.mp3')).writeAsStringSync('mine');
     ix.upsertLocal(LocalFile(server: 's', path: '/music/A/user.mp3',
         localPath: local('/music/A/user.mp3'), state: LocalState.ok, origin: LocalOrigin.manual));
     final run = await runner().run(cfg);
@@ -236,6 +266,7 @@ void main() {
     expect(dl.calls, isNot(contains('/music/A/1.mp3')));
     expect(run.trashed, 0);
     expect(ix.localFile('s', '/music/A/user.mp3')!.origin, LocalOrigin.manual);
+    expect(read('/music/A/user.mp3'), 'mine');
   });
 
   test('pre-existing copies are adopted after verification, or replaced when the bytes differ', () async {
@@ -335,8 +366,8 @@ void main() {
     srv.revision = 'r2';
     final run = await MirrorRunner(index: ix, manifest: lying, downloader: dl, now: () => clock).run(cfg);
     expect(run.failed, 0, reason: 'size and mtime agree with the row, so nothing is planned');
-    // Force a re-fetch by marking the row stale.
-    ix.markState('s', '/music/A/1.mp3', LocalState.stale);
+    // Force a re-fetch: the copy is gone from the disk.
+    File(local('/music/A/1.mp3')).deleteSync();
     final refetch = await MirrorRunner(index: ix, manifest: lying, downloader: dl, now: () => clock).run(cfg);
     expect(refetch.failed, 1);
     expect(ix.localFile('s', '/music/A/1.mp3')!.error, contains('checksum'));
@@ -468,12 +499,12 @@ void main() {
     expect(run.downloaded, 2);
     expect(dl.tiers, {'/music/A/1.mp3': const Tier('opus', 96), '/music/A/2.mp3': const Tier('opus', 96)});
     final ogg = p.join(tmp.path, 'media-transcoded', tier, 's', 'music', 'A', '1.ogg');
-    expect(File(ogg).readAsStringSync(), 'opus-96:one');
+    expect(File(ogg).readAsStringSync(), ended('opus-96:one'));
     expect(File(local('/music/A/1.mp3')).existsSync(), isFalse, reason: 'no original was asked for');
-    expect(run.bytes, 2 * 'opus-96:one'.length);
+    expect(run.bytes, 2 * ended('opus-96:one').length);
     final row = ix.localFile('s', '/music/A/1.mp3', quality: tier)!;
     expect(row.state, LocalState.ok);
-    expect(row.size, 'opus-96:one'.length);
+    expect(row.size, ended('opus-96:one').length);
     expect(row.hash, md5.convert(utf8.encode('one')).toString(), reason: 'the source it was made from');
     expect(p.equals(row.localPath, ogg), isTrue);
     expect(ix.localFile('s', '/music/A/1.mp3'), isNull);
@@ -485,14 +516,27 @@ void main() {
     expect(dl.calls, isEmpty);
     expect(run.unchanged, 2);
 
+    // The rows are lost but the transcodes are still in place (a fresh
+    // index over a download folder that outlived it): made from the files
+    // the server has now, so they are taken back, not fetched again.
+    ix.removeLocal('s', '/music/A/1.mp3', quality: tier);
+    ix.removeLocal('s', '/music/A/2.mp3', quality: tier);
+    run = await runner().run(cfg);
+    expect(dl.calls, isEmpty);
+    expect(run.bytes, 0);
+    expect(ix.localFile('s', '/music/A/1.mp3', quality: tier)!.state, LocalState.ok);
+    expect(ix.localFile('s', '/music/A/1.mp3', quality: tier)!.origin, LocalOrigin.mirror);
+    expect(ix.localFile('s', '/music/A/1.mp3', quality: tier)!.hash,
+        md5.convert(utf8.encode('one')).toString());
+
     // The source changed: re-transcoded, the old transcode trashed under its tier.
     srv.put('/music/A/1.mp3', 'uno', mtime: 1700000005000, album: 'Alpha');
     srv.revision = 'r2';
     run = await runner().run(cfg);
     expect(run.replaced, 1);
-    expect(File(ogg).readAsStringSync(), 'opus-96:uno');
+    expect(File(ogg).readAsStringSync(), ended('opus-96:uno'));
     expect(File(p.join(cfg.trashRoot, '2026-09-12', tier, 'music', 'A', '1.ogg')).readAsStringSync(),
-        'opus-96:one');
+        ended('opus-96:one'));
 
     // An original rule for the same album fetches the originals beside the transcodes.
     ix.addSubscription(const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha'));
@@ -502,20 +546,36 @@ void main() {
     expect(read('/music/A/1.mp3'), 'uno');
     expect(File(ogg).existsSync(), isTrue);
 
-    // An empty transcode is a failure — recorded, not fatal, retried next run.
+    // An empty transcode is a failure — counted, not fatal, retried next run.
+    // The transcode it was to replace is still in place, so it stays listed.
     srv.put('/music/A/2.mp3', 'dos', mtime: 1700000009000, album: 'Alpha');
     srv.revision = 'r3';
     dl.emptyFor.add('/music/A/2.mp3');
+    final ogg2 = p.join(tmp.path, 'media-transcoded', tier, 's', 'music', 'A', '2.ogg');
     run = await runner().run(cfg);
     expect(run.failed, 1);
     expect(run.replaced, 1, reason: 'the original copy of the same file');
-    expect(ix.localFile('s', '/music/A/2.mp3', quality: tier)!.state, LocalState.failed);
+    expect(ix.localFile('s', '/music/A/2.mp3', quality: tier)!.state, LocalState.ok);
+    expect(File(ogg2).readAsStringSync(), ended('opus-96:two'));
     dl.emptyFor.clear();
     run = await runner().run(cfg);
     expect(run.failed, 0);
+    expect(run.replaced, 1);
     expect(ix.localFile('s', '/music/A/2.mp3', quality: tier)!.state, LocalState.ok);
-    expect(File(p.join(tmp.path, 'media-transcoded', tier, 's', 'music', 'A', '2.ogg')).readAsStringSync(),
-        'opus-96:dos');
+    expect(File(ogg2).readAsStringSync(), ended('opus-96:dos'));
+
+    // A transcode that never reached the end of its stream (the server's
+    // encoder died; the response still ended cleanly) is not taken for one.
+    srv.put('/music/A/2.mp3', 'tres', mtime: 1700000012000, album: 'Alpha');
+    srv.revision = 'r4';
+    dl.truncatedFor.add('/music/A/2.mp3');
+    run = await runner().run(cfg);
+    expect(run.failed, 1);
+    expect(File(ogg2).readAsStringSync(), ended('opus-96:dos'));
+    dl.truncatedFor.clear();
+    run = await runner().run(cfg);
+    expect(run.failed, 0);
+    expect(File(ogg2).readAsStringSync(), ended('opus-96:tres'));
 
     // Dropping the tier rule trashes the transcodes and nothing else.
     ix.removeSubscription(rule);
@@ -580,6 +640,588 @@ void main() {
     expect(lists.calls, 2, reason: 'the manifest moved, so the lists were refreshed');
   });
 
+  // ── what the server may name ───────────────────────────────────────────
+
+  test('a path that would leave the music folder is never indexed, fetched or written', () async {
+    final page = ManifestPage.fromJson({
+      'revision': 'r',
+      'entries': [
+        {'filepath': 'music/../../servers.json', 'id': 1, 'file-size': 3},
+        {'filepath': 'music/a/./b.mp3', 'id': 2},
+        {'filepath': r'music\..\..\x.mp3', 'id': 3},
+        {'filepath': 'music/ok.mp3', 'id': 4, 'metadata': {'album-art': '../../x.jpeg'}},
+        {'filepath': 'music/a..b/c...mp3', 'id': 5, 'metadata': {'album-art': 'aa.jpeg'}},
+      ],
+    });
+    expect(page.entries.map((t) => t.path), ['/music/ok.mp3', '/music/a..b/c...mp3'],
+        reason: 'dots inside a name are a name; a dot-dot segment is not');
+    expect(page.entries.first.art, isNull, reason: 'art is a bare file name or nothing');
+    expect(page.entries.last.art, 'aa.jpeg');
+
+    expect(() => cfg.localPathFor('/music/../../servers.json'), throwsFormatException);
+    expect(() => cfg.localPathFor('/music/../x.mp3', quality: 'opus-96'), throwsFormatException);
+    expect(() => cfg.localPathFor('/'), throwsFormatException);
+    expect(() => cfg.trashPathFor('2026-09-12', '/../x', Quality.original), throwsFormatException);
+    expect(p.isWithin(cfg.mediaRoot, cfg.localPathFor('/music/A/1.mp3')), isTrue);
+
+    // A row that reached the index some other way is still never acted on.
+    srv.put('/music/../../escape.mp3', 'out');
+    final art = _FakeArt();
+    final artful = _ArtfulManifest(srv, {'/music/A/1.mp3': '../evil.jpeg'});
+    final withArt = MirrorConfig.under(tmp.path, 's', artRoot: p.join(tmp.path, 'art'), pageSize: 2);
+    final run = await MirrorRunner(index: ix, manifest: artful, downloader: dl, art: art, now: () => clock)
+        .run(withArt);
+    expect(run.error, isNull);
+    expect(run.downloaded, 3);
+    expect(run.failed, 1);
+    expect(dl.calls, isNot(contains('/music/../../escape.mp3')));
+    expect(File(p.join(tmp.path, 'media', 'escape.mp3')).existsSync(), isFalse);
+    expect(File(p.join(tmp.path, 'escape.mp3')).existsSync(), isFalse);
+    expect(art.calls, isEmpty);
+    expect(File(p.join(tmp.path, 'evil.jpeg')).existsSync(), isFalse);
+    // ...and the stray row does not come back as a local copy to trash.
+    expect(ix.localFile('s', '/music/../../escape.mp3'), isNull);
+  });
+
+  // ── rules that follow their playlist ───────────────────────────────────
+
+  test('renaming a kept playlist keeps its files; deleting it lets them go', () async {
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    ix.replacePlaylists('s', const [
+      PlaylistRow(id: 'Road trip', name: 'Road trip', paths: ['/music/A/1.mp3', '/music/A/2.mp3']),
+    ]);
+    final rule = ix.addSubscription(
+        const Subscription(server: 's', kind: RuleKind.playlist, key: 'Road trip'));
+    var run = await runner().run(cfg);
+    expect(run.downloaded, 2);
+
+    ix.renamePlaylist('s', 'Road trip', 'Road trip 2026');
+    final renamed = ix.subscriptionsFor('s').single;
+    expect(renamed.key, 'Road trip 2026');
+    expect(renamed.id, rule, reason: 'the same rule, so its edges survive');
+    run = await runner().run(cfg);
+    expect(run.trashed, 0);
+    expect(run.unchanged, 2);
+    expect(read('/music/A/1.mp3'), 'one');
+
+    ix.deletePlaylist('s', 'Road trip 2026');
+    expect(ix.subscriptionsFor('s'), isEmpty, reason: 'no rule outlives its playlist');
+    run = await runner().run(cfg);
+    expect(run.trashed, 2);
+  });
+
+  // ── the quality of kept items ──────────────────────────────────────────
+
+  test('changing the quality keeps each old copy until its new one has landed, and takes it back from the trash', () async {
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    srv
+      ..put('/music/A/1.mp3', 'one', album: 'Alpha')
+      ..put('/music/A/2.mp3', 'two', album: 'Alpha');
+    const tier = 'mp3-192';
+    String copy(String name) => p.join(tmp.path, 'media-transcoded', tier, 's', 'music', 'A', name);
+    final original = ix.addSubscription(
+        const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha'));
+    await runner().run(cfg);
+
+    // The user picks MP3 192: the rule is re-keyed — and the transcodes do
+    // not arrive (no Wi-Fi yet, the server cannot transcode right now).
+    ix.removeSubscription(original);
+    final kept = ix.addSubscription(
+        const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha', quality: tier));
+    dl.failFor.addAll(['/music/A/1.mp3', '/music/A/2.mp3']);
+    var run = await runner().run(cfg);
+    expect(run.failed, 2);
+    expect(run.trashed, 0, reason: 'nothing is let go before its replacement is here');
+    expect(read('/music/A/1.mp3'), 'one');
+    expect(read('/music/A/2.mp3'), 'two');
+    expect(ix.localFile('s', '/music/A/1.mp3')!.state, LocalState.ok);
+
+    // One transcode lands: only that track's original goes.
+    dl.failFor.remove('/music/A/1.mp3');
+    run = await runner().run(cfg);
+    expect(run.downloaded, 1);
+    expect(run.trashed, 1);
+    expect(File(copy('1.mp3')).readAsStringSync(), 'mp3-192:one');
+    expect(File(local('/music/A/1.mp3')).existsSync(), isFalse);
+    expect(ix.localFile('s', '/music/A/1.mp3'), isNull);
+    expect(read('/music/A/2.mp3'), 'two');
+
+    // Back to the originals: the one in the trash is moved back, not fetched
+    // again; the one that never left is untouched; the transcode goes.
+    ix.removeSubscription(kept);
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha'));
+    dl.failFor.clear();
+    dl.calls.clear();
+    run = await runner().run(cfg);
+    expect(dl.calls, isEmpty);
+    expect(run.error, isNull);
+    expect(run.bytes, 0);
+    expect(read('/music/A/1.mp3'), 'one');
+    expect(ix.localFile('s', '/music/A/1.mp3')!.origin, LocalOrigin.mirror);
+    expect(ix.localFile('s', '/music/A/1.mp3')!.state, LocalState.ok);
+    expect(run.trashed, 1);
+    expect(File(copy('1.mp3')).existsSync(), isFalse);
+    expect(ix.qualities('s'), isEmpty);
+    expect(File(p.join(cfg.trashRoot, '2026-09-12', 'music', 'A', '1.mp3')).existsSync(), isFalse,
+        reason: 'it was moved back, not copied');
+
+    // A trashed copy that is no longer the server's file is not taken back.
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    await runner().run(cfg); // both originals to the trash
+    srv.put('/music/A/1.mp3', 'uno', mtime: 1700000007000, album: 'Alpha');
+    srv.revision = 'r2';
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.album, key: 'Alpha'));
+    dl.calls.clear();
+    run = await runner().run(cfg);
+    expect(dl.calls, ['/music/A/1.mp3'], reason: 'the changed one is fetched, the other moved back');
+    expect(read('/music/A/1.mp3'), 'uno');
+    expect(read('/music/A/2.mp3'), 'two');
+  });
+
+  // ── a run that may not transfer ────────────────────────────────────────
+
+  test('with transfers off the index is refreshed, local work is done and the rest reported as pending', () async {
+    final held = MirrorConfig.under(tmp.path, 's', transfers: false, concurrency: 2, pageSize: 2);
+    var run = await runner(freeSpace: (_) async => 1).run(held);
+    expect(run.error, isNull, reason: 'no transfer, so no room is needed either');
+    expect(dl.calls, isEmpty);
+    expect(run.pending, 3);
+    expect(run.failed, 0);
+    expect(run.downloaded, 0);
+    expect(ix.remoteCount('s'), 3, reason: 'the manifest was still pulled');
+    expect(ix.localFilesAll('s'), isEmpty, reason: 'held back is not failed');
+    expect(ix.lastRun('s')!.pending, 0, reason: 'the count is not stored');
+
+    run = await runner().run(cfg);
+    expect(run.downloaded, 3);
+    expect(run.pending, 0);
+
+    // What needs no network still happens: a file the server dropped goes
+    // to the trash, and a copy in the trash is taken back.
+    final dropped = srv.files.remove('/music/B/3.mp3')!;
+    srv.revision = 'r2';
+    run = await runner().run(held);
+    expect(run.trashed, 1);
+    srv.files['/music/B/3.mp3'] = dropped;
+    srv.revision = 'r3';
+    run = await runner().run(held);
+    expect(dl.calls, hasLength(3), reason: 'still only the first three');
+    expect(run.pending, 0);
+    expect(read('/music/B/3.mp3'), 'three');
+  });
+
+  // ── the rows and the disk ──────────────────────────────────────────────
+
+  test('a kept file that vanished is fetched again; a download deleted outside the app is forgotten', () async {
+    await runner().run(cfg);
+    File(local('/music/A/user.mp3')).writeAsStringSync('mine');
+    ix.upsertLocal(LocalFile(server: 's', path: '/music/A/user.mp3',
+        localPath: local('/music/A/user.mp3'), state: LocalState.ok, origin: LocalOrigin.manual));
+    File(local('/music/A/1.mp3')).deleteSync();
+    File(local('/music/A/user.mp3')).deleteSync();
+    dl.calls.clear();
+    final run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(dl.calls, ['/music/A/1.mp3']);
+    expect(run.downloaded, 1);
+    expect(run.unchanged, 2);
+    expect(read('/music/A/1.mp3'), 'one');
+    final row = ix.localFile('s', '/music/A/1.mp3')!;
+    expect(row.origin, LocalOrigin.mirror, reason: 'it is still the mirror\'s copy');
+    expect(row.state, LocalState.ok);
+    expect(ix.localFile('s', '/music/A/user.mp3'), isNull);
+
+    // Missing and no longer wanted: the row goes, nothing counts as trashed.
+    File(local('/music/B/3.mp3')).deleteSync();
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    ix.addSubscription(const Subscription(server: 's', kind: 'folder', key: '/music/A'));
+    final after = await runner().run(cfg);
+    expect(after.trashed, 0);
+    expect(ix.localFile('s', '/music/B/3.mp3'), isNull);
+    expect(ix.localCount('s'), 2);
+  });
+
+  test('rows follow a download location that moved; an empty one is filled again', () async {
+    await runner().run(cfg);
+    final moved = Directory.systemTemp.createTempSync('mirror_moved_');
+    final empty = Directory.systemTemp.createTempSync('mirror_empty_');
+    addTearDown(() {
+      for (final d in [moved, empty]) {
+        try {
+          d.deleteSync(recursive: true);
+        } catch (_) {}
+      }
+    });
+    // The whole tree at another place: an iOS container after an update, a
+    // storage location moved by hand.
+    Directory(p.join(tmp.path, 'media')).renameSync(p.join(moved.path, 'media'));
+    final there = MirrorConfig.under(moved.path, 's', concurrency: 2, pageSize: 2);
+    dl.calls.clear();
+    var run = await runner().run(there);
+    expect(dl.calls, isEmpty);
+    expect(run.unchanged, 3);
+    expect(p.equals(ix.localFile('s', '/music/A/1.mp3')!.localPath, there.localPathFor('/music/A/1.mp3')), isTrue);
+
+    // The index without the music: a restore from a backup that left it out.
+    final fresh = MirrorConfig.under(empty.path, 's', concurrency: 2, pageSize: 2);
+    run = await runner().run(fresh);
+    expect(run.error, isNull);
+    expect(run.downloaded, 3);
+    expect(File(fresh.localPathFor('/music/B/3.mp3')).readAsStringSync(), 'three');
+    expect(ix.localCount('s', state: LocalState.ok), 3);
+  });
+
+  test('a file at the destination that no row accounts for is the user\'s: taken as the copy, never deleted', () async {
+    // A download that finished while the app was closed: on disk, no row.
+    File(local('/music/A/1.mp3'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('one');
+    // And one that is not the server's file (an older version of it).
+    File(local('/music/A/2.mp3')).writeAsStringSync('old-two');
+    var run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(dl.calls, unorderedEquals(['/music/A/2.mp3', '/music/B/3.mp3']));
+    final taken = ix.localFile('s', '/music/A/1.mp3')!;
+    expect(taken.origin, LocalOrigin.manual);
+    expect(taken.state, LocalState.ok);
+    expect(taken.hash, md5.convert(utf8.encode('one')).toString());
+    expect(read('/music/A/2.mp3'), 'two');
+    expect(ix.localFile('s', '/music/A/2.mp3')!.origin, LocalOrigin.manual);
+    expect(File(p.join(cfg.trashRoot, '2026-09-12', 'music', 'A', '2.mp3')).readAsStringSync(), 'old-two',
+        reason: 'moved aside, recoverable');
+
+    // No rule any more: only what the mirror itself fetched is let go.
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    run = await runner().run(cfg);
+    expect(run.trashed, 1);
+    expect(read('/music/A/1.mp3'), 'one');
+    expect(read('/music/A/2.mp3'), 'two');
+    expect(File(local('/music/B/3.mp3')).existsSync(), isFalse);
+  });
+
+  // ── one bad file never ends the run ────────────────────────────────────
+
+  test('a rename whose copy is gone fetches the track instead of failing every run', () async {
+    await runner().run(cfg);
+    File(local('/music/A/2.mp3')).deleteSync();
+    final moved = srv.files.remove('/music/A/2.mp3')!;
+    srv.files['/music/C/2.mp3'] = moved;
+    srv.ids['/music/C/2.mp3'] = srv.nextId++;
+    srv.revision = 'r2';
+    dl.calls.clear();
+    var run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.failed, 0);
+    expect(dl.calls, ['/music/C/2.mp3']);
+    expect(read('/music/C/2.mp3'), 'two');
+    expect(ix.localFile('s', '/music/A/2.mp3'), isNull);
+    run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.unchanged, 3);
+  });
+
+  test('a name the volume cannot hold is recorded once per run without a transfer, renames included', () async {
+    Future<String?> fat(String root, String name) async =>
+        name.contains('?') ? 'this storage cannot hold "$name"' : null;
+    srv.put('/music/A/Who Made Who?.mp3', 'who');
+    var run = await runner(nameProblem: fat).run(cfg);
+    expect(run.error, isNull);
+    expect(run.downloaded, 3);
+    expect(run.failed, 1);
+    expect(dl.calls, isNot(contains('/music/A/Who Made Who?.mp3')),
+        reason: 'not fetched just to be thrown away');
+    final row = ix.localFile('s', '/music/A/Who Made Who?.mp3')!;
+    expect(row.state, LocalState.failed);
+    expect(row.error, contains('cannot hold'));
+    dl.calls.clear();
+    run = await runner(nameProblem: fat).run(cfg);
+    expect(dl.calls, isEmpty);
+    expect(run.failed, 1);
+
+    // The server renames a kept file onto such a name: its copy goes to the
+    // trash like any file the server dropped, the new name is recorded, and
+    // the same rename is not planned again.
+    final moved = srv.files.remove('/music/A/2.mp3')!;
+    srv.files['/music/A/2?.mp3'] = moved;
+    srv.ids['/music/A/2?.mp3'] = srv.nextId++;
+    srv.revision = 'r2';
+    run = await runner(nameProblem: fat).run(cfg);
+    expect(run.error, isNull);
+    expect(run.renamed, 0);
+    expect(run.failed, 2);
+    expect(dl.calls, isEmpty);
+    expect(File(p.join(cfg.trashRoot, '2026-09-12', 'music', 'A', '2.mp3')).readAsStringSync(), 'two');
+    expect(ix.localFile('s', '/music/A/2.mp3'), isNull);
+    expect(ix.localFile('s', '/music/A/2?.mp3')!.state, LocalState.failed);
+    run = await runner(nameProblem: fat).run(cfg);
+    expect(run.error, isNull);
+    expect(run.failed, 2);
+    expect(dl.calls, isEmpty);
+  });
+
+  test('replacing a file that is alone in its folder works the first time', () async {
+    await runner().run(cfg);
+    srv.put('/music/B/3.mp3', 'three-v2', mtime: 1700000009000);
+    srv.revision = 'r2';
+    final run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.failed, 0);
+    expect(run.replaced, 1);
+    expect(read('/music/B/3.mp3'), 'three-v2');
+    expect(File(p.join(cfg.trashRoot, '2026-09-12', 'music', 'B', '3.mp3')).readAsStringSync(), 'three');
+  });
+
+  test('a replace that fails leaves the copy it was to replace listed and playable', () async {
+    await runner().run(cfg);
+    srv.put('/music/A/1.mp3', 'one-v2', mtime: 1700000009000);
+    srv.revision = 'r2';
+    dl.failFor.add('/music/A/1.mp3');
+    var run = await runner().run(cfg);
+    expect(run.failed, 1);
+    expect(read('/music/A/1.mp3'), 'one');
+    final row = ix.localFile('s', '/music/A/1.mp3')!;
+    expect(row.state, LocalState.ok);
+    expect(row.size, 3);
+    expect(ix.localFailed('s'), isEmpty);
+    dl.failFor.clear();
+    run = await runner().run(cfg);
+    expect(run.replaced, 1);
+    expect(read('/music/A/1.mp3'), 'one-v2');
+  });
+
+  test('a transfer cut short by a cancel is not a failed file', () async {
+    var stop = false;
+    dl.before = (_) {
+      stop = true;
+      throw const SocketException('cancelled');
+    };
+    final run = await runner().run(cfg, isCancelled: () => stop);
+    expect(run.error, isNull);
+    expect(run.failed, 0);
+    expect(ix.localFailed('s'), isEmpty);
+    dl.before = null;
+    stop = false;
+    expect((await runner().run(cfg)).downloaded, 3);
+  });
+
+  test('a partial is never resumed into a file that changed since', () async {
+    srv.put('/music/A/1.mp3', 'one-two-three-four');
+    dl.partialFor.add('/music/A/1.mp3');
+    await runner().run(cfg);
+    expect(Directory(cfg.tmpRoot).listSync(), hasLength(1));
+    srv.put('/music/A/1.mp3', 'uno-dos-tres-cuatro!', mtime: 1700000005000);
+    srv.revision = 'r2';
+    dl.partialFor.clear();
+    final run = await runner().run(cfg);
+    expect(dl.resumedFrom, isEmpty);
+    expect(run.failed, 0);
+    expect(read('/music/A/1.mp3'), 'uno-dos-tres-cuatro!');
+    expect(Directory(cfg.tmpRoot).existsSync(), isFalse, reason: 'the old version\'s partial went');
+  });
+
+  // ── lists and space ────────────────────────────────────────────────────
+
+  test('album and artist lists that failed once are fetched again without waiting for the library to change', () async {
+    final lists = _FakeLists()..failAlbums = true;
+    await runner(lists: lists).run(cfg);
+    expect(ix.albums('s'), isEmpty);
+    expect(ix.artists('s'), ['Zed'], reason: 'each list lands on its own');
+    lists.failAlbums = false;
+    await runner(lists: lists).run(cfg); // a 304: the manifest did not move
+    expect(lists.calls, 2);
+    expect(ix.albums('s').map((a) => a.name), ['Alpha']);
+    await runner(lists: lists).run(cfg);
+    expect(lists.calls, 2, reason: 'both landed for this revision: nothing to repeat');
+  });
+
+  test('expired trash is swept before the space check', () async {
+    await runner().run(cfg);
+    final old = Directory(p.join(cfg.trashRoot, '2026-08-01'))..createSync(recursive: true);
+    srv.put('/music/A/4.mp3', 'four');
+    srv.revision = 'r2';
+    // The probe sees room only once the old bucket is gone.
+    final run = await runner(freeSpace: (_) async => old.existsSync() ? 0 : 1 << 30).run(cfg);
+    expect(run.error, isNull);
+    expect(run.downloaded, 1);
+  });
+
+  test('oggStreamEnded: the last page says whether the stream finished', () async {
+    final f = File(p.join(tmp.path, 'x.ogg'));
+    f.writeAsBytesSync([...List.filled(200000, 7), ...oggEnd, 1, 2, 3]);
+    expect(await oggStreamEnded(f), isTrue);
+    f.writeAsBytesSync([...oggEnd, ...List.filled(5000, 7), 0x4f, 0x67, 0x67, 0x53, 0x00, 0x00, 9]);
+    expect(await oggStreamEnded(f), isFalse, reason: 'the LAST page decides');
+    f.writeAsBytesSync([1, 2, 3]);
+    expect(await oggStreamEnded(f), isFalse);
+    f.writeAsBytesSync([]);
+    expect(await oggStreamEnded(f), isFalse);
+  });
+
+  // ── found reviewing the fixes above ────────────────────────────────────
+
+  test('copies are taken back from the trash even when there is no room to download them', () async {
+    await runner().run(cfg);
+    final rule = ix.subscriptionsFor('s').single.id!;
+    ix.removeSubscription(rule);
+    await runner().run(cfg); // all three to the trash
+    ix.addSubscription(const Subscription(server: 's', kind: 'library', key: 'music'));
+    dl.calls.clear();
+    // The volume is full — of the very files that are about to move back.
+    var run = await runner(freeSpace: (_) async => 0).run(cfg);
+    expect(run.error, isNull, reason: 'moving a file back needs no room');
+    expect(dl.calls, isEmpty);
+    expect(run.downloaded, 3);
+    expect(read('/music/B/3.mp3'), 'three');
+
+    // One more track really has to be fetched: that one is refused, and the
+    // local work of the same run still stands.
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    await runner().run(cfg);
+    srv.put('/music/A/4.mp3', 'four');
+    srv.revision = 'r2';
+    ix.addSubscription(const Subscription(server: 's', kind: 'library', key: 'music'));
+    run = await runner(freeSpace: (_) async => 0).run(cfg);
+    expect(run.error, contains('free space'));
+    expect(dl.calls, isEmpty);
+    expect(run.downloaded, 3, reason: 'the three in the trash came back all the same');
+    expect(read('/music/A/1.mp3'), 'one');
+    expect(File(local('/music/A/4.mp3')).existsSync(), isFalse);
+  });
+
+  test('a trash bucket that cannot be swept does not cost the run its transfers', () async {
+    final stuck = Directory(p.join(cfg.trashRoot, '2026-08-01', 'music'))..createSync(recursive: true);
+    File(p.join(stuck.path, 'x.mp3')).writeAsStringSync('x');
+    // No write permission on the folder: its entries cannot be removed.
+    Process.runSync('chmod', ['555', stuck.path]);
+    addTearDown(() => Process.runSync('chmod', ['755', stuck.path]));
+    final run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.downloaded, 3);
+  }, skip: Platform.isWindows);
+
+  test('writes waiting in the outbox are newer than the server\'s lists: they are not replaced, and a renamed playlist keeps its files', () async {
+    final lists = _FakeLists(); // the server still has the playlist as "Mix"
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    await runner(lists: lists).run(cfg);
+    expect(ix.playlists('s').single.name, 'Mix');
+    ix.addSubscription(const Subscription(server: 's', kind: RuleKind.playlist, key: 'Mix'));
+    var run = await runner(lists: lists).run(cfg);
+    expect(run.downloaded, 1);
+
+    // Offline: the playlist is renamed and a song is rated; both are queued.
+    ix.renamePlaylist('s', 'Mix', 'Mix 2026');
+    final queued = ix.enqueue('s', 'playlist-rename', {'oldName': 'Mix', 'newName': 'Mix 2026'}, created: 1);
+    ix.setRating('s', '/music/B/3.mp3', 10);
+    // A run reaches the server before the queued writes do.
+    run = await runner(lists: lists).run(cfg);
+    expect(run.trashed, 0, reason: 'the rule follows the name this device has');
+    expect(ix.playlists('s').single.name, 'Mix 2026');
+    expect(ix.rated('s').map((t) => t.path), contains('/music/B/3.mp3'));
+    expect(read('/music/A/1.mp3'), 'one');
+
+    // The outbox has emptied (the app replayed it): the lists are the
+    // server's again from the next run on.
+    ix.outboxDone(queued);
+    await runner(lists: lists).run(cfg);
+    expect(ix.playlists('s').single.name, 'Mix');
+    expect(ix.rated('s').single.path, '/music/A/2.mp3');
+  });
+
+  test('a rename never writes over a file sitting at the new path', () async {
+    await runner().run(cfg);
+    final moved = srv.files.remove('/music/A/2.mp3')!;
+    srv.files['/music/C/2.mp3'] = moved;
+    srv.ids['/music/C/2.mp3'] = srv.nextId++;
+    srv.revision = 'r2';
+    // Something the app never recorded is already there — the user's.
+    File(local('/music/C/2.mp3'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('mine');
+    var run = await runner().run(cfg);
+    expect(run.error, isNull);
+    expect(run.renamed, 0);
+    expect(read('/music/C/2.mp3'), 'two');
+    expect(File(p.join(cfg.trashRoot, '2026-09-12', 'music', 'C', '2.mp3')).readAsStringSync(), 'mine',
+        reason: 'moved aside, not destroyed');
+    expect(ix.localFile('s', '/music/C/2.mp3')!.origin, LocalOrigin.manual,
+        reason: 'what replaced the user\'s file stays the user\'s');
+    // The copy under the old path is let go like any file the server dropped.
+    run = await runner().run(cfg);
+    expect(ix.localFile('s', '/music/A/2.mp3'), isNull);
+    expect(File(local('/music/A/2.mp3')).existsSync(), isFalse);
+
+    // A file there that IS the server's is simply taken as the copy.
+    final again = srv.files.remove('/music/B/3.mp3')!;
+    srv.files['/music/D/3.mp3'] = again;
+    srv.ids['/music/D/3.mp3'] = srv.nextId++;
+    srv.revision = 'r3';
+    File(local('/music/D/3.mp3'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('three');
+    dl.calls.clear();
+    run = await runner().run(cfg);
+    expect(dl.calls, isEmpty);
+    expect(run.renamed, 0);
+    expect(ix.localFile('s', '/music/D/3.mp3')!.state, LocalState.ok);
+  });
+
+  test('an older version of the same size in the trash is not taken back for the current file', () async {
+    // Files too large for the server's hash to be a whole-file one (here:
+    // any file): the size alone cannot tell two versions apart.
+    MirrorRunner r() => MirrorRunner(
+        index: ix, manifest: manifest, downloader: dl, now: () => clock, fullHashMaxBytes: 1);
+    await r().run(cfg);
+    srv.put('/music/A/1.mp3', 'uno', mtime: 1700000090000); // same size, new bytes
+    srv.revision = 'r2';
+    var run = await r().run(cfg);
+    expect(run.replaced, 1);
+    expect(File(p.join(cfg.trashRoot, '2026-09-12', 'music', 'A', '1.mp3')).readAsStringSync(), 'one');
+
+    // The current copy disappears; the trash still holds the old version.
+    File(local('/music/A/1.mp3')).deleteSync();
+    dl.calls.clear();
+    run = await r().run(cfg);
+    expect(dl.calls, ['/music/A/1.mp3'], reason: 'fetched, not resurrected from an old version');
+    expect(read('/music/A/1.mp3'), 'uno');
+
+    // A trashed copy that carries the server's current stamp is taken back.
+    ix.removeSubscription(ix.subscriptionsFor('s').single.id!);
+    await r().run(cfg);
+    ix.addSubscription(const Subscription(server: 's', kind: 'library', key: 'music'));
+    dl.calls.clear();
+    run = await r().run(cfg);
+    expect(dl.calls, isEmpty);
+    expect(read('/music/A/1.mp3'), 'uno');
+  });
+
+  test('a run asked to stop before its transfers ends without walking the rest of the manifest', () async {
+    final run = await runner().run(cfg, isCancelled: () => true);
+    expect(run.error, isNull);
+    expect(manifest.calls, 1, reason: 'the second page was never asked for');
+    expect(dl.calls, isEmpty);
+    expect(ix.meta('s', 'revision'), isNull, reason: 'a half walk is not a revision');
+    // The next run starts over and completes.
+    expect((await runner().run(cfg)).downloaded, 3);
+  });
+
+  test('a copy in a folder that is not the mirror\'s is checked where it is and never written to', () async {
+    final elsewhere = File(p.join(tmp.path, 'nas', 'music', 'A', '1.mp3'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('one');
+    final stamp = DateTime(2020, 1, 2);
+    elsewhere.setLastModifiedSync(stamp);
+    ix.upsertLocal(LocalFile(server: 's', path: '/music/A/1.mp3', localPath: elsewhere.path,
+        state: LocalState.ok, origin: LocalOrigin.external, size: 3));
+    final run = await runner().run(cfg);
+    expect(dl.calls, isNot(contains('/music/A/1.mp3')));
+    expect(run.downloaded, 2);
+    final row = ix.localFile('s', '/music/A/1.mp3')!;
+    expect(row.origin, LocalOrigin.external);
+    expect(p.equals(row.localPath, elsewhere.path), isTrue);
+    expect(elsewhere.lastModifiedSync(), stamp, reason: 'not even its mtime is touched');
+    expect(File(local('/music/A/1.mp3')).existsSync(), isFalse);
+  });
+
   test('ManifestPage.fromJson reads the shipped shape', () {
     final page = ManifestPage.fromJson({
       'revision': '1:9:9:1:0',
@@ -602,9 +1244,11 @@ class _FakeLists implements LibraryListsClient {
   int calls = 0;
   int userListCalls = 0;
   bool failPlaylists = false;
+  bool failAlbums = false;
   @override
   Future<List<AlbumRow>> albums() async {
     calls++;
+    if (failAlbums) throw const SocketException('no albums');
     return const [AlbumRow(name: 'Alpha', albumArtist: 'Zed', year: 2001)];
   }
 

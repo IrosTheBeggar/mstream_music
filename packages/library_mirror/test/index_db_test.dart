@@ -201,6 +201,26 @@ void main() {
       expect(ix.localFile('s', '/ab/3.flac'), isNull);
     });
 
+    test('a folder with an emoji in its name is matched like any other', () {
+      // One character, two UTF-16 units: SQLite's substr counts the former.
+      ix.upsertLocals([
+        lf('/🎸 Rock/1.flac', localPath: '/dl/media/s/🎸 Rock/1.flac'),
+        lf('/🎸 Rock/live/2.flac', localPath: '/dl/media/s/🎸 Rock/live/2.flac'),
+        lf('/🎸 Rocks/3.flac', localPath: '/dl/media/s/🎸 Rocks/3.flac'),
+      ]);
+      ix.removeLocalUnder('s', '/dl/media/s/🎸 Rock');
+      expect(ix.localFilesAll('s').map((f) => f.path), ['/🎸 Rocks/3.flac']);
+    });
+
+    test('relocateLocal points a row at where its file is now', () {
+      ix.upsertLocal(lf('/a/1.flac', localPath: '/old/media/s/a/1.flac', origin: LocalOrigin.mirror));
+      ix.relocateLocal('s', '/a/1.flac', '/new/media/s/a/1.flac');
+      final row = ix.localFile('s', '/a/1.flac')!;
+      expect(p.equals(row.localPath, '/new/media/s/a/1.flac'), isTrue);
+      expect(row.origin, LocalOrigin.mirror);
+      expect(row.state, LocalState.ok);
+    });
+
     test('setOrigin promotes only the origin it is told to', () {
       ix.upsertLocals([lf('/a', origin: LocalOrigin.auto), lf('/m', origin: LocalOrigin.mirror)]);
       ix.setOrigin('s', '/a', LocalOrigin.manual, ifOrigin: LocalOrigin.auto);
@@ -350,6 +370,22 @@ void main() {
       expect(ix.directoryListing('s', '/100_hits').files, isEmpty);
     });
 
+    test('folders with characters outside the basic plane open like any other', () {
+      ix.upsertTracks('s', [
+        rt(20, 'music/🎸 Rock 🤘/Live 🎤/a.mp3', title: 'A'),
+        rt(21, 'music/🎸 Rock 🤘/b.mp3', title: 'B'),
+        rt(22, 'music/𝄞 Scores/c.mp3', title: 'C'),
+      ], 'r20');
+      final top = ix.directoryListing('s', '/music');
+      expect(top.dirs, unorderedEquals(['🎸 Rock 🤘', '𝄞 Scores']));
+      final rock = ix.directoryListing('s', '/music/🎸 Rock 🤘');
+      expect(rock.dirs, ['Live 🎤']);
+      expect(rock.files.single.id, 21);
+      expect(ix.directoryListing('s', '/music/🎸 Rock 🤘/Live 🎤/').files.single.id, 20);
+      expect(ix.tracksUnder('s', '/music/🎸 Rock 🤘').map((t) => t.id), unorderedEquals([20, 21]));
+      expect(ix.tracksUnder('s', '/music/𝄞 Scores').single.id, 22);
+    });
+
     test('album songs are in disc / track order', () {
       expect(ix.albumSongs('s', 'First').map((t) => t.title),
           ['Opening', 'Second song', 'Bonus']);
@@ -407,6 +443,11 @@ void main() {
     expect(ix.search('s', 'thr', localOnly: true), isEmpty);
     expect(ix.search('s', 'one', localOnly: true).single.path, '/m/a/1.flac');
     expect(ix.playlists('s', localOnly: true).map((p) => p.id), ['p1']);
+    // A playlist with no slots at all — one just created offline — shows:
+    // there is nothing in it that could fail to play.
+    ix.createPlaylist('s', 'Empty');
+    expect(ix.playlists('s', localOnly: true).map((p) => p.id), ['Empty', 'p1']);
+    expect(ix.playlistItems('s', 'Empty', localOnly: true), isEmpty);
     expect(ix.playlistItems('s', 'p1', localOnly: true).map((i) => i.path), ['/m/a/1.flac']);
     expect(ix.rated('s', localOnly: true).map((t) => t.path), ['/m/a/1.flac']);
     expect(ix.recent('s', localOnly: true).map((t) => t.path), ['/m/a/2.flac', '/m/a/1.flac']);

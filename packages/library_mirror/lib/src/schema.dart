@@ -12,7 +12,7 @@
 /// composite key: the FTS5 external-content table addresses rows by it, and an
 /// implicit rowid on a WITHOUT-INTEGER-PRIMARY-KEY table may change on VACUUM,
 /// which would silently desync the search index.
-const int kSchemaVersion = 2;
+const int kSchemaVersion = 3;
 
 const List<String> _v1 = [
   '''
@@ -197,12 +197,27 @@ const List<String> _v2 = [
   'CREATE INDEX ob_server ON outbox (server, id)',
 ];
 
+/// v3: whether the server has lyrics for a track (`has-lyrics` in the
+/// manifest's lite block), so a track queued from the offline lists keeps
+/// its lyrics button. Rows indexed before the column carry no flag:
+/// forgetting the stored revision makes the next run walk the manifest
+/// again and fill it in. Their revision stamp is cleared as well, so that
+/// walk also prunes every row it does not list again — a row an older
+/// build indexed for a path the manifest reader now refuses would
+/// otherwise survive under an unchanged revision.
+const List<String> _v3 = [
+  'ALTER TABLE remote_tracks ADD COLUMN has_lyrics INTEGER',
+  'UPDATE remote_tracks SET seen_rev = NULL',
+  "DELETE FROM meta WHERE key IN ('revision', 'lists_revision')",
+];
+
 /// Statements that take an index at schema [from] to [to] (default: the
 /// current version). `from` 0 is an empty database.
 List<String> upgradeStatements(int from, {int to = kSchemaVersion}) =>
     List.unmodifiable([
       if (from < 1 && to >= 1) ..._v1,
       if (from < 2 && to >= 2) ..._v2,
+      if (from < 3 && to >= 3) ..._v3,
     ]);
 
 /// Statements that take an empty database to [kSchemaVersion].
