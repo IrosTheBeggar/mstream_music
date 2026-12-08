@@ -77,7 +77,8 @@ void main() {
     final i = list.indexWhere((e) => e.type == 'section' && e.name == 'Server');
     if (i < 0) return const [];
     return [
-      for (final e in list.skip(i + 1))
+      // Up to the next section (Offline follows Server).
+      for (final e in list.skip(i + 1).takeWhile((e) => e.type != 'section'))
         if (e.type == 'execAction') e.data,
     ];
   }

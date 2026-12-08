@@ -22,6 +22,8 @@
 // the gate closed an earlier copy's state as plain text — and the rows
 // mark what the user's copies did with each song.
 
+import 'dart:io';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:material_ui/material_ui.dart';
@@ -31,6 +33,7 @@ import '../l10n/app_localizations.dart';
 import '../objects/discovery_plugins.dart';
 import '../objects/display_item.dart';
 import '../singletons/api.dart';
+import '../singletons/art_cache.dart';
 import '../singletons/browser_list.dart';
 import '../singletons/media.dart';
 import '../singletons/track_capture.dart';
@@ -314,6 +317,15 @@ class _AlbumDetailViewState extends State<AlbumDetailView> {
     return buildAlbumArtUrl(server, aa, compress: compress);
   }
 
+  /// The mirror's cached copy of the cover, when this device has it —
+  /// shown offline, and instead of a round-trip online.
+  String? _cachedArt() {
+    final aa = widget.album.altAlbumArt;
+    final server = widget.album.server;
+    if (server == null || aa == null) return null;
+    return ArtCache().pathFor(server.localname, aa);
+  }
+
   // ── derived metadata ──
   String _artistLabel(List<DisplayItem> songs, AppLocalizations l) {
     final artists = songs
@@ -579,12 +591,17 @@ class _AlbumDetailViewState extends State<AlbumDetailView> {
       child: SizedBox(
         width: 86,
         height: 86,
-        child: artUrl != null
-            ? Image.network(artUrl,
-                fit: BoxFit.cover,
-                cacheWidth: artCacheSize(86),
-                errorBuilder: (_, _, _) => albumArtFallback(iconSize: 30))
-            : albumArtFallback(iconSize: 30),
+        child: switch ((_cachedArt(), artUrl)) {
+          (final String cached, _) => Image.file(File(cached),
+              fit: BoxFit.cover,
+              cacheWidth: artCacheSize(86),
+              errorBuilder: (_, _, _) => albumArtFallback(iconSize: 30)),
+          (null, final String url) => Image.network(url,
+              fit: BoxFit.cover,
+              cacheWidth: artCacheSize(86),
+              errorBuilder: (_, _, _) => albumArtFallback(iconSize: 30)),
+          _ => albumArtFallback(iconSize: 30),
+        },
       ),
     );
 
