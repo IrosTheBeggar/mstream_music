@@ -1734,5 +1734,19 @@
   "queueSaveReplaceBody": "{count, plural, =1{Die Songs der Playlist werden durch den einen Song in der Warteschlange ersetzt.} other{Die Songs der Playlist werden durch die {count} Songs in der Warteschlange ersetzt.}}",
   "queueSaveReplace": "Ersetzen",
   "queueSavedAs": "Warteschlange als {name} gespeichert",
-  "queueSaveFailed": "Playlist konnte nicht gespeichert werden."
+  "queueSaveFailed": "Playlist konnte nicht gespeichert werden.",
+  "playlistRemoveSong": "Aus der Playlist entfernen",
+  "playlistRemoved": "Aus „{playlist}“ entfernt",
+  "playlistRemoveFailed": "Der Song konnte nicht entfernt werden. Versuch es noch einmal.",
+  "playlistReorder": "Playlist neu ordnen",
+  "playlistReorderHint": "Zieh einen Song an seinem Griff, um ihn zu verschieben. Auf dem Server ändert sich erst etwas, wenn du speicherst.",
+  "playlistReorderSaved": "Neue Reihenfolge gespeichert",
+  "playlistReorderChanged": "Die Playlist hat sich auf dem Server geändert, deshalb wurde die neue Reihenfolge nicht gespeichert. Sie zeigt jetzt den Stand des Servers – versuch es noch einmal.",
+  "playlistReorderFailed": "Die neue Reihenfolge konnte nicht gespeichert werden. Deine Änderungen sind noch da – tippe erneut auf „Speichern“.",
+  "playlistReorderDiscard": "Neue Reihenfolge verwerfen?",
+  "playlistReorderDiscardAction": "Verwerfen",
+  "playlistReorderKeepEditing": "Weiter bearbeiten",
+  "playlistReorderMoveUp": "Nach oben",
+  "playlistReorderMoveDown": "Nach unten",
+  "playlistReorderGrip": "Ziehen, um {title} zu verschieben"
 }

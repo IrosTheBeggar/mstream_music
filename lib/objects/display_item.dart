@@ -86,6 +86,13 @@ class DisplayItem {
   // song fits the filter, 0 to 1 (the server's moodMatch — see
   // byMoodMatch). Null everywhere else.
   double? moodMatch;
+  // Song rows of an open server playlist only: the row's own id on the
+  // server (`playlist_tracks.id`; `lokiId` on 5.x), what playlist/remove-song
+  // takes. A playlist may hold the same file twice, so the path cannot say
+  // which slot to remove. Null everywhere else, and on a row whose id is not
+  // known to be current (see util/playlist_edit.dart): the playlist's edit
+  // actions are offered only on rows that carry one.
+  int? playlistRowId;
 
   // Album items only: what the album listing says about the album beyond its
   // name (mStream since 6.28; each absent on an older server). [creditState]

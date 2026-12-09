@@ -1749,32 +1749,56 @@ class ApiManager {
     }
   }
 
+  /// The browser rows for one `POST /api/v1/playlist/load` answer, in its
+  /// order, each carrying its row id ([DisplayItem.playlistRowId]: `id`
+  /// since 6.0, `lokiId` on 5.x — 6.x sends both, the same number). A row
+  /// whose file is gone keeps its slot with `metadata: {}`.
+  static List<DisplayItem> playlistRows(Server? server, dynamic res) {
+    final List<DisplayItem> rows = [];
+    for (final e in res as List) {
+      final rawId = e['id'] ?? e['lokiId'];
+      rows.add(DisplayItem(server, e['filepath'], 'file', '/${e['filepath']}',
+          Icon(Icons.music_note, color: VelvetColors.accent), null)
+        ..metadata = MusicMetadata.fromServerMap(e['metadata'])
+        ..playlistRowId = rawId is num ? rawId.toInt() : null);
+    }
+    return rows;
+  }
+
+  /// A playlist's rows as the server has them now, without touching the
+  /// back-stack (the playlist editor reloads the open page with it). Not
+  /// cancelable by Back: an edit's reload must land. Throws on failure.
+  Future<List<DisplayItem>> loadPlaylistRows(
+      Server server, String playlistName) async {
+    final res = await makeServerCall(server, '/api/v1/playlist/load',
+        {'playlistname': playlistName}, 'POST', cancelable: false);
+    return playlistRows(server, res);
+  }
+
+  /// POST /api/v1/playlist/remove-song — removes the ONE playlist row
+  /// [rowId] (a playlist may hold the same file twice; the id says which).
+  /// Sent as `lokiid`: 5.x accepts only that (an integer), 6.x either `id`
+  /// or `lokiid` but never both. A row that is gone, or not the caller's,
+  /// answers 404 on 6.x and 500 on 5.x. Throws on failure.
+  Future<void> removeSongFromPlaylist(Server server, int rowId) async {
+    await makeServerCall(
+        server, '/api/v1/playlist/remove-song', {'lokiid': rowId}, 'POST',
+        cancelable: false);
+  }
+
   Future<void> getPlaylistContents(String playlistName,
       {Server? useThisServer}) async {
     try {
       final res = await makeServerCall(useThisServer, '/api/v1/playlist/load',
           {'playlistname': playlistName}, 'POST');
-
-      List<DisplayItem> newList = [];
-      res.forEach((e) {
-        MusicMetadata m = MusicMetadata.fromServerMap(e['metadata']);
-
-        DisplayItem newItem = DisplayItem(
-            useThisServer,
-            e['filepath'],
-            'file',
-            '/${e['filepath']}',
-            Icon(Icons.music_note, color: VelvetColors.accent),
-            null);
-
-        newItem.metadata = m;
-        newList.add(newItem);
-      });
+      final newList = playlistRows(useThisServer, res);
 
       // Name the frame so the subheader can label it, the toolbar can offer
       // the album-style controls, and an empty result reads as "playlist is
       // empty" rather than a blank list.
-      BrowserManager().addListToStack(newList, playlist: playlistName);
+      BrowserManager().addListToStack(newList,
+          playlist: playlistName,
+          playlistServer: useThisServer ?? ServerManager().currentServer);
     } catch (err) {
       _browseFailed('getPlaylistContents', err);
     }

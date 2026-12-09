@@ -119,6 +119,11 @@ class BrowserManager {
   // back-nav — and so the toolbar and the empty state can tell "a playlist
   // with no songs" apart from "a folder with no songs".
   final List<String?> playlistCache = [];
+  // 1:1 with browserCache. The server of a playlist frame (null for every
+  // other frame): two servers can each have a playlist of the same name, and
+  // an edit's late answer must land on its own server's page only — an empty
+  // page has no rows to tell it by.
+  final List<Server?> playlistServerCache = [];
   // 1:1 with browserCache. The Genres list's state per frame (null for every
   // other frame): which kind it lists and what the server has, so the toolbar
   // draws the Tags | Generated | Both switch there and nowhere else, and
@@ -387,6 +392,8 @@ class BrowserManager {
         searchTermCache.isNotEmpty ? searchTermCache[0] : null;
     String? holdPlaylist =
         playlistCache.isNotEmpty ? playlistCache[0] : null;
+    Server? holdPlaylistServer =
+        playlistServerCache.isNotEmpty ? playlistServerCache[0] : null;
     GenreListFrame? holdGenre =
         genreFrameCache.isNotEmpty ? genreFrameCache[0] : null;
     MoodListFrame? holdMood =
@@ -413,6 +420,9 @@ class BrowserManager {
     playlistCache
       ..clear()
       ..add(holdPlaylist);
+    playlistServerCache
+      ..clear()
+      ..add(holdPlaylistServer);
     genreFrameCache
       ..clear()
       ..add(holdGenre);
@@ -442,6 +452,7 @@ class BrowserManager {
     pathCache.clear();
     searchTermCache.clear();
     playlistCache.clear();
+    playlistServerCache.clear();
     genreFrameCache.clear();
     moodFrameCache.clear();
     labelCache.clear();
@@ -628,6 +639,7 @@ class BrowserManager {
     pathCache.add(null); // home nav isn't the file explorer — no path row
     searchTermCache.add(null); // home nav isn't a search result — no term row
     playlistCache.add(null); // ...nor a playlist — no name row
+    playlistServerCache.add(null);
     genreFrameCache.add(null); // ...nor the genre list — no source switch
     moodFrameCache.add(null); // ...nor a list to filter by mood
     labelCache.add('Browser');
@@ -662,6 +674,7 @@ class BrowserManager {
     pathCache.clear();
     searchTermCache.clear();
     playlistCache.clear();
+    playlistServerCache.clear();
     genreFrameCache.clear();
     moodFrameCache.clear();
     labelCache.clear();
@@ -678,6 +691,7 @@ class BrowserManager {
       String? path,
       String? searchTerm,
       String? playlist,
+      Server? playlistServer,
       GenreListFrame? genreFrame,
       MoodListFrame? moodFrame,
       ArtistContext? artist}) {
@@ -695,6 +709,7 @@ class BrowserManager {
     pathCache.add(path);
     searchTermCache.add(searchTerm);
     playlistCache.add(playlist);
+    playlistServerCache.add(playlist == null ? null : playlistServer);
     genreFrameCache.add(genreFrame);
     moodFrameCache.add(moodFrame);
     labelCache.add(listName);
@@ -799,6 +814,47 @@ class BrowserManager {
     return true;
   }
 
+  /// Where the topmost frame that is the open playlist [name] of [server]
+  /// sits on the stack, or -1. Matched on the server too: two servers can
+  /// each have a playlist of that name.
+  int _playlistFrameAt(String name, Server server) {
+    for (var i = browserCache.length - 1; i >= 0; i--) {
+      if (i < playlistCache.length &&
+          playlistCache[i] == name &&
+          i < playlistServerCache.length &&
+          identical(playlistServerCache[i], server)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// The rows of the topmost frame that is the open playlist [name] of
+  /// [server], or null when no frame on the stack is (Back left it, or a
+  /// server switch reset the stack).
+  List<DisplayItem>? playlistFrame(String name, Server server) {
+    final at = _playlistFrameAt(name, server);
+    return at < 0 ? null : browserCache[at];
+  }
+
+  /// Swaps the rows of the topmost frame that is the open playlist [name]
+  /// of [server] for [rows], in place: the top frame re-emits through
+  /// [replaceTop], a frame under it is replaced silently. False when no
+  /// frame is that playlist. Used by the playlist editor
+  /// (util/playlist_edit.dart) to show an edit, then the server's own rows
+  /// after it.
+  bool replacePlaylistFrame(
+      String name, Server server, List<DisplayItem> rows) {
+    final at = _playlistFrameAt(name, server);
+    if (at < 0) return false;
+    if (at == browserCache.length - 1) {
+      replaceTop(rows);
+    } else {
+      browserCache[at] = rows;
+    }
+    return true;
+  }
+
   // Re-check the on-device download badge for cached file rows against their
   // server's CURRENT storage location, then refresh the browser once. Used
   // after a server's download location changes (and when a storage move
@@ -865,6 +921,7 @@ class BrowserManager {
     if (pathCache.isNotEmpty) pathCache.removeLast();
     if (searchTermCache.isNotEmpty) searchTermCache.removeLast();
     if (playlistCache.isNotEmpty) playlistCache.removeLast();
+    if (playlistServerCache.isNotEmpty) playlistServerCache.removeLast();
     if (genreFrameCache.isNotEmpty) genreFrameCache.removeLast();
     if (moodFrameCache.isNotEmpty) moodFrameCache.removeLast();
     if (labelCache.isNotEmpty) labelCache.removeLast();

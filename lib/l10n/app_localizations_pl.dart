@@ -7209,4 +7209,54 @@ class AppLocalizationsPl extends AppLocalizations {
 
   @override
   String get queueSaveFailed => 'Nie udało się zapisać playlisty.';
+
+  @override
+  String get playlistRemoveSong => 'Usuń z playlisty';
+
+  @override
+  String playlistRemoved(String playlist) {
+    return 'Usunięto z „$playlist”';
+  }
+
+  @override
+  String get playlistRemoveFailed =>
+      'Nie udało się usunąć utworu. Spróbuj ponownie.';
+
+  @override
+  String get playlistReorder => 'Zmień kolejność playlisty';
+
+  @override
+  String get playlistReorderHint =>
+      'Przeciągnij utwór za uchwyt, aby go przenieść. Na serwerze nic się nie zmieni, dopóki nie zapiszesz.';
+
+  @override
+  String get playlistReorderSaved => 'Zapisano nową kolejność';
+
+  @override
+  String get playlistReorderChanged =>
+      'Playlista zmieniła się na serwerze, więc nowa kolejność nie została zapisana. Pokazuje teraz to, co jest na serwerze — spróbuj ponownie.';
+
+  @override
+  String get playlistReorderFailed =>
+      'Nie udało się zapisać nowej kolejności. Twoje zmiany są nadal tutaj — dotknij „Zapisz”, aby spróbować ponownie.';
+
+  @override
+  String get playlistReorderDiscard => 'Odrzucić nową kolejność?';
+
+  @override
+  String get playlistReorderDiscardAction => 'Odrzuć';
+
+  @override
+  String get playlistReorderKeepEditing => 'Edytuj dalej';
+
+  @override
+  String get playlistReorderMoveUp => 'Przenieś w górę';
+
+  @override
+  String get playlistReorderMoveDown => 'Przenieś w dół';
+
+  @override
+  String playlistReorderGrip(String title) {
+    return 'Przeciągnij, aby przenieść $title';
+  }
 }

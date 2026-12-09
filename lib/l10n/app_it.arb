@@ -1734,5 +1734,19 @@
   "queueSaveReplaceBody": "{count, plural, =1{I brani della playlist verranno sostituiti dal brano in coda.} other{I brani della playlist verranno sostituiti dai {count} brani in coda.}}",
   "queueSaveReplace": "Sostituisci",
   "queueSavedAs": "Coda salvata come {name}",
-  "queueSaveFailed": "Impossibile salvare la playlist."
+  "queueSaveFailed": "Impossibile salvare la playlist.",
+  "playlistRemoveSong": "Rimuovi dalla playlist",
+  "playlistRemoved": "Rimosso da “{playlist}”",
+  "playlistRemoveFailed": "Impossibile rimuovere il brano. Riprova.",
+  "playlistReorder": "Riordina playlist",
+  "playlistReorderHint": "Trascina un brano dalla maniglia per spostarlo. Sul server non cambia nulla finché non salvi.",
+  "playlistReorderSaved": "Nuovo ordine salvato",
+  "playlistReorderChanged": "La playlist è cambiata sul server, quindi il nuovo ordine non è stato salvato. Ora mostra ciò che c’è sul server: riprova.",
+  "playlistReorderFailed": "Impossibile salvare il nuovo ordine. Le modifiche sono ancora qui: tocca Salva per riprovare.",
+  "playlistReorderDiscard": "Scartare il nuovo ordine?",
+  "playlistReorderDiscardAction": "Scarta",
+  "playlistReorderKeepEditing": "Continua a modificare",
+  "playlistReorderMoveUp": "Sposta su",
+  "playlistReorderMoveDown": "Sposta giù",
+  "playlistReorderGrip": "Trascina per spostare {title}"
 }
