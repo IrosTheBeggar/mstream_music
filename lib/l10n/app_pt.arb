@@ -1734,5 +1734,19 @@
   "queueSaveReplaceBody": "{count, plural, one{As músicas da playlist serão substituídas pela fila ({count} música).} other{As músicas da playlist serão substituídas pela fila ({count} músicas).}}",
   "queueSaveReplace": "Substituir",
   "queueSavedAs": "Fila salva como {name}",
-  "queueSaveFailed": "Não foi possível salvar a playlist."
+  "queueSaveFailed": "Não foi possível salvar a playlist.",
+  "playlistRemoveSong": "Remover da playlist",
+  "playlistRemoved": "Removida de \"{playlist}\"",
+  "playlistRemoveFailed": "Não foi possível remover a música. Tente de novo.",
+  "playlistReorder": "Reordenar playlist",
+  "playlistReorderHint": "Arraste uma música pela alça para movê-la. Nada muda no servidor até você salvar.",
+  "playlistReorderSaved": "Nova ordem salva",
+  "playlistReorderChanged": "A playlist mudou no servidor, então a nova ordem não foi salva. Ela agora mostra o que está no servidor — tente de novo.",
+  "playlistReorderFailed": "Não foi possível salvar a nova ordem. Suas alterações continuam aqui — toque em Salvar para tentar de novo.",
+  "playlistReorderDiscard": "Descartar a nova ordem?",
+  "playlistReorderDiscardAction": "Descartar",
+  "playlistReorderKeepEditing": "Continuar editando",
+  "playlistReorderMoveUp": "Mover para cima",
+  "playlistReorderMoveDown": "Mover para baixo",
+  "playlistReorderGrip": "Arraste para mover {title}"
 }

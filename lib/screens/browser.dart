@@ -33,12 +33,14 @@ import '../singletons/track_capture.dart';
 import '../util/media_format.dart';
 import '../util/queue_actions.dart';
 import '../util/image_cache.dart';
+import '../util/playlist_edit.dart';
 import '../util/server_version.dart';
 
 import '../singletons/sonic_path_state.dart';
 import '../singletons/ytdl_hub.dart';
 import 'federation/federation_screen.dart';
 import 'p2p/p2p_screen.dart';
+import 'playlist_reorder_screen.dart';
 import 'add_server.dart';
 import 'add_torrent_screen.dart';
 import 'auto_dj.dart';
@@ -1692,12 +1694,38 @@ class _BrowserState extends State<Browser> {
       showPeerSongSheet(c, item, lead, page);
       return;
     }
+    // A song of the open server playlist (this page's own row): Reorder
+    // playlist, and Remove from playlist last.
+    final playlist = BrowserManager().currentPlaylist;
+    final frame = playlist == null || item.server == null
+        ? null
+        : BrowserManager().playlistFrame(playlist, item.server!);
+    final onPlaylist = frame != null &&
+        canRemoveFromPlaylist(item) &&
+        frame.any((r) => identical(r, item));
     showTrackActionsSheet(c, item,
         keep: _fileKeep(item),
         // A file on this phone: the sheet ends with Delete from this phone.
         onDelete: item.type == 'localFile'
             ? () => unawaited(_confirmDeleteLocal(c, item))
+            : null,
+        onReorderPlaylist: onPlaylist && canReorderPlaylist(frame)
+            ? () => unawaited(PlaylistReorderScreen.open(context,
+                server: item.server!, playlist: playlist!, rows: frame))
+            : null,
+        onRemoveFromPlaylist: onPlaylist
+            ? () => unawaited(_removeFromPlaylist(playlist!, item))
             : null);
+  }
+
+  /// Remove from playlist: the row goes at once; the outcome is said on the
+  /// browser's own context (the row's is gone with it).
+  Future<void> _removeFromPlaylist(String playlist, DisplayItem item) async {
+    final ok = await PlaylistEditor().remove(item.server!, playlist, item);
+    if (!mounted) return;
+    final l = AppLocalizations.of(context);
+    playlistEditToast(
+        context, ok ? l.playlistRemoved(playlist) : l.playlistRemoveFailed);
   }
 
   /// A connected server's song row's Keep a copy: the song, and in the file

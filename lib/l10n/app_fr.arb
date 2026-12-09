@@ -1734,5 +1734,19 @@
   "queueSaveReplaceBody": "{count, plural, one{Son contenu sera remplacé par la file ({count} morceau).} other{Son contenu sera remplacé par la file ({count} morceaux).}}",
   "queueSaveReplace": "Remplacer",
   "queueSavedAs": "File enregistrée sous {name}",
-  "queueSaveFailed": "Impossible d'enregistrer la liste de lecture."
+  "queueSaveFailed": "Impossible d'enregistrer la liste de lecture.",
+  "playlistRemoveSong": "Retirer de la liste de lecture",
+  "playlistRemoved": "Retiré de « {playlist} »",
+  "playlistRemoveFailed": "Impossible de retirer le morceau. Réessayez.",
+  "playlistReorder": "Réorganiser la liste de lecture",
+  "playlistReorderHint": "Faites glisser un morceau par sa poignée pour le déplacer. Rien ne change sur le serveur tant que vous n'enregistrez pas.",
+  "playlistReorderSaved": "Nouvel ordre enregistré",
+  "playlistReorderChanged": "La liste de lecture a changé sur le serveur, le nouvel ordre n'a donc pas été enregistré. Elle affiche maintenant ce que contient le serveur : réessayez.",
+  "playlistReorderFailed": "Impossible d'enregistrer le nouvel ordre. Vos changements sont conservés : touchez Enregistrer pour réessayer.",
+  "playlistReorderDiscard": "Abandonner le nouvel ordre ?",
+  "playlistReorderDiscardAction": "Abandonner",
+  "playlistReorderKeepEditing": "Continuer à modifier",
+  "playlistReorderMoveUp": "Monter",
+  "playlistReorderMoveDown": "Descendre",
+  "playlistReorderGrip": "Faire glisser pour déplacer {title}"
 }

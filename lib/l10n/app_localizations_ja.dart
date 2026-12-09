@@ -6743,4 +6743,52 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get queueSaveFailed => 'プレイリストを保存できませんでした。';
+
+  @override
+  String get playlistRemoveSong => 'プレイリストから削除';
+
+  @override
+  String playlistRemoved(String playlist) {
+    return '「$playlist」から削除しました';
+  }
+
+  @override
+  String get playlistRemoveFailed => '曲を削除できませんでした。もう一度お試しください。';
+
+  @override
+  String get playlistReorder => 'プレイリストを並べ替え';
+
+  @override
+  String get playlistReorderHint => '曲のハンドルをドラッグして移動します。保存するまでサーバー上では何も変わりません。';
+
+  @override
+  String get playlistReorderSaved => '新しい順番を保存しました';
+
+  @override
+  String get playlistReorderChanged =>
+      'サーバー上でプレイリストが変更されたため、新しい順番は保存されませんでした。サーバーの現在の内容を表示しています。もう一度お試しください。';
+
+  @override
+  String get playlistReorderFailed =>
+      '新しい順番を保存できませんでした。変更はそのまま残っています。もう一度「保存」をタップしてください。';
+
+  @override
+  String get playlistReorderDiscard => '新しい順番を破棄しますか？';
+
+  @override
+  String get playlistReorderDiscardAction => '破棄';
+
+  @override
+  String get playlistReorderKeepEditing => '編集を続ける';
+
+  @override
+  String get playlistReorderMoveUp => '上へ移動';
+
+  @override
+  String get playlistReorderMoveDown => '下へ移動';
+
+  @override
+  String playlistReorderGrip(String title) {
+    return 'ドラッグして$titleを移動';
+  }
 }

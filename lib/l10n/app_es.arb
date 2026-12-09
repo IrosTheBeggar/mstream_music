@@ -1734,5 +1734,19 @@
   "queueSaveReplaceBody": "{count, plural, =1{Las canciones de la lista se reemplazarán por la canción de la cola.} other{Las canciones de la lista se reemplazarán por las {count} canciones de la cola.}}",
   "queueSaveReplace": "Reemplazar",
   "queueSavedAs": "Cola guardada como {name}",
-  "queueSaveFailed": "No se pudo guardar la lista de reproducción."
+  "queueSaveFailed": "No se pudo guardar la lista de reproducción.",
+  "playlistRemoveSong": "Quitar de la lista de reproducción",
+  "playlistRemoved": "Se quitó de \"{playlist}\"",
+  "playlistRemoveFailed": "No se pudo quitar la canción. Inténtalo de nuevo.",
+  "playlistReorder": "Reordenar lista de reproducción",
+  "playlistReorderHint": "Arrastra una canción por su asa para moverla. En el servidor no cambia nada hasta que guardes.",
+  "playlistReorderSaved": "Nuevo orden guardado",
+  "playlistReorderChanged": "La lista cambió en el servidor, así que el nuevo orden no se guardó. Ahora muestra lo que tiene el servidor: inténtalo de nuevo.",
+  "playlistReorderFailed": "No se pudo guardar el nuevo orden. Tus cambios siguen aquí: toca Guardar para intentarlo de nuevo.",
+  "playlistReorderDiscard": "¿Descartar el nuevo orden?",
+  "playlistReorderDiscardAction": "Descartar",
+  "playlistReorderKeepEditing": "Seguir editando",
+  "playlistReorderMoveUp": "Subir",
+  "playlistReorderMoveDown": "Bajar",
+  "playlistReorderGrip": "Arrastra para mover {title}"
 }

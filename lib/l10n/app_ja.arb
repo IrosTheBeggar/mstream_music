@@ -1734,5 +1734,19 @@
   "queueSaveReplaceBody": "{count, plural, other{このプレイリストの曲が、キュー内の {count} 曲に置き換わります。}}",
   "queueSaveReplace": "置き換える",
   "queueSavedAs": "キューを {name} として保存しました",
-  "queueSaveFailed": "プレイリストを保存できませんでした。"
+  "queueSaveFailed": "プレイリストを保存できませんでした。",
+  "playlistRemoveSong": "プレイリストから削除",
+  "playlistRemoved": "「{playlist}」から削除しました",
+  "playlistRemoveFailed": "曲を削除できませんでした。もう一度お試しください。",
+  "playlistReorder": "プレイリストを並べ替え",
+  "playlistReorderHint": "曲のハンドルをドラッグして移動します。保存するまでサーバー上では何も変わりません。",
+  "playlistReorderSaved": "新しい順番を保存しました",
+  "playlistReorderChanged": "サーバー上でプレイリストが変更されたため、新しい順番は保存されませんでした。サーバーの現在の内容を表示しています。もう一度お試しください。",
+  "playlistReorderFailed": "新しい順番を保存できませんでした。変更はそのまま残っています。もう一度「保存」をタップしてください。",
+  "playlistReorderDiscard": "新しい順番を破棄しますか？",
+  "playlistReorderDiscardAction": "破棄",
+  "playlistReorderKeepEditing": "編集を続ける",
+  "playlistReorderMoveUp": "上へ移動",
+  "playlistReorderMoveDown": "下へ移動",
+  "playlistReorderGrip": "ドラッグして{title}を移動"
 }

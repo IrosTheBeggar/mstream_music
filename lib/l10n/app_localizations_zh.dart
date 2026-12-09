@@ -6658,4 +6658,51 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get queueSaveFailed => '无法保存播放列表。';
+
+  @override
+  String get playlistRemoveSong => '从播放列表中移除';
+
+  @override
+  String playlistRemoved(String playlist) {
+    return '已从“$playlist”中移除';
+  }
+
+  @override
+  String get playlistRemoveFailed => '无法移除这首歌曲。请重试。';
+
+  @override
+  String get playlistReorder => '调整播放列表顺序';
+
+  @override
+  String get playlistReorderHint => '拖动歌曲的把手即可移动。保存之前，服务器上不会有任何改动。';
+
+  @override
+  String get playlistReorderSaved => '已保存新顺序';
+
+  @override
+  String get playlistReorderChanged =>
+      '播放列表在服务器上已更改，因此新顺序未保存。现在显示的是服务器上的内容 — 请重试。';
+
+  @override
+  String get playlistReorderFailed => '无法保存新顺序。你的改动仍在这里 — 请再次点按“保存”重试。';
+
+  @override
+  String get playlistReorderDiscard => '放弃新顺序？';
+
+  @override
+  String get playlistReorderDiscardAction => '放弃';
+
+  @override
+  String get playlistReorderKeepEditing => '继续编辑';
+
+  @override
+  String get playlistReorderMoveUp => '上移';
+
+  @override
+  String get playlistReorderMoveDown => '下移';
+
+  @override
+  String playlistReorderGrip(String title) {
+    return '拖动以移动 $title';
+  }
 }
