@@ -69,6 +69,26 @@ void main() {
       expect(s.lessLikeUsable, isTrue);
     });
 
+    test('generation 2 takes the mix-in weights (mixInUsable)', () {
+      final s = _plain();
+      manager.applyServerInfoForTest(s, _info({'autoDj': 1}));
+      expect(s.mixInUsable, isFalse);
+      manager.applyServerInfoForTest(s, _info({'autoDj': 2}));
+      expect(s.mixInUsable, isTrue);
+      manager.applyServerInfoForTest(s, _info({'autoDj': 3}));
+      expect(s.mixInUsable, isTrue);
+      // No discovery needed, unlike the negatives.
+      manager.applyServerInfoForTest(s, {
+        'server': '6.33.1',
+        'features': {'discovery': false, 'autoDj': 2},
+        'user': {'vpaths': ['music']},
+      });
+      expect(s.lessLikeUsable, isFalse);
+      expect(s.mixInUsable, isTrue);
+      manager.applyServerInfoForTest(s, _info({}));
+      expect(s.mixInUsable, isFalse);
+    });
+
     test('a refresh without the key turns it back off', () {
       // A server rolled back to a build before #1108, which refuses the keys.
       final s = _plain();
@@ -113,6 +133,16 @@ void main() {
       expect(s.autoDjGeneration, isNull);
       manager.applyPingForTest(s, _ping({'autoDj': '1'}));
       expect(s.autoDjGeneration, isNull);
+    });
+
+    test('generation 2 from ping is enough for the mix-ins, which need no '
+        'readiness', () {
+      final s = _plain();
+      manager.applyPingForTest(s, _ping({'autoDj': 2}));
+      expect(s.autoDjGeneration, 2);
+      expect(s.mixInUsable, isTrue);
+      expect(s.lessLikeUsable, isFalse,
+          reason: 'ping cannot report readiness, which negatives need');
     });
 
     test('a nested features block on ping is not read', () {

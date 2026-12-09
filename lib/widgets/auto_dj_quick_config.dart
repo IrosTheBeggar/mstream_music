@@ -4,12 +4,14 @@
 // one pill: the label starts or stops the DJ as it always has, and the
 // chevron opens quick config, a popover with what people reach for while
 // music plays — Play from, Sonic similarity (on or off and, while it runs,
-// how close a match and the way to its Seeds) and Smart filters — and the
-// way to the whole Auto DJ screen. It opens away from its bar, up from the
-// mini player and down from the queue header, and dims everything but that
-// bar. Every change applies at once, through the same steps as the Auto DJ
-// screen's sheets; the match slider applies once, when the drag lets go.
-// Seeds and All Auto DJ settings close it and open their page.
+// how close a match and the way to its Seeds), Smart filters and Mix in
+// (Frequently played and Recently added, each on or off and, while on, its
+// weight) — and the way to the whole Auto DJ screen. It opens away from its
+// bar, up from the mini player and down from the queue header, and dims
+// everything but that bar; past the room it has, its main page scrolls.
+// Every change applies at once, through the same steps as the Auto DJ
+// screen's sheets; the match and weight sliders apply once, when the drag
+// lets go. Seeds and All Auto DJ settings close it and open their page.
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -438,7 +440,8 @@ class _LiveQuickConfigState extends State<_LiveQuickConfig> {
 
 /// Quick config itself: the main page — Play from, Sonic similarity (with
 /// its match and the way to the Seeds page while it runs), Smart filters,
-/// and the way to the whole screen — and the Play from and Smart filters
+/// Mix in (each mix-in's switch, and its weight while on), and the way to
+/// the whole screen — and the Play from and Smart filters
 /// pages it opens. What it shows comes in, or from [AutoDJManager]; each
 /// change goes out through an on… callback, which applies it as the Auto DJ
 /// screen's sheets do unless given (a VM test has no audio handler).
@@ -456,6 +459,7 @@ class AutoDjQuickConfig extends StatefulWidget {
     this.onSonic,
     this.onMatch,
     this.onMood,
+    this.onMixIn,
     this.onOpenSettings,
     this.onOpenSeeds,
   });
@@ -488,6 +492,12 @@ class AutoDjQuickConfig extends StatefulWidget {
   /// The match slider's value, once a drag lets go.
   final Future<void> Function(double match)? onMatch;
   final Future<void> Function(MoodFilter mood)? onMood;
+
+  /// A mix-in switched, or its weight slider let go: the whole of that
+  /// mix-in, as its sheet's Done hands it over. The manager's setters
+  /// unless given.
+  final Future<void> Function(MixInPool pool,
+      {required bool on, required double weight})? onMixIn;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenSeeds;
 
@@ -509,6 +519,10 @@ class _AutoDjQuickConfigState extends State<AutoDjQuickConfig> {
   // has the DJ try sonic again.
   double? _matchDraft;
 
+  // Each mix-in's weight while its slider's thumb moves, and until
+  // AutoDJManager holds it, as [_matchDraft].
+  final Map<MixInPool, double> _mixDraft = {};
+
   static Set<String> _names(List<Server> servers) =>
       {for (final s in servers) s.localname};
 
@@ -522,6 +536,7 @@ class _AutoDjQuickConfigState extends State<AutoDjQuickConfig> {
         if (_matchDraft == AutoDJManager().sonicMinSimilarity) {
           _matchDraft = null;
         }
+        _mixDraft.removeWhere((pool, w) => w == _mixWeight(pool));
       });
     });
   }
@@ -616,6 +631,32 @@ class _AutoDjQuickConfigState extends State<AutoDjQuickConfig> {
   bool _sonicOn(AppLocalizations l) =>
       autoDjSonicBlocked(l, widget.home) == null &&
       AutoDJManager().sonicSimilarityEnabled;
+
+  static bool _mixOn(MixInPool pool) {
+    final mgr = AutoDJManager();
+    return pool == MixInPool.frequentlyPlayed
+        ? mgr.mixFrequentlyPlayedEnabled
+        : mgr.mixRecentlyAddedEnabled;
+  }
+
+  static double _mixWeight(MixInPool pool) {
+    final mgr = AutoDJManager();
+    return pool == MixInPool.frequentlyPlayed
+        ? mgr.mixFrequentlyPlayedWeight
+        : mgr.mixRecentlyAddedWeight;
+  }
+
+  /// A mix-in's switch or its weight, applied through the setter its sheet
+  /// uses, so quick config and the Auto DJ screen hold one value.
+  void _setMixIn(MixInPool pool, {required bool on, required double weight}) {
+    final mgr = AutoDJManager();
+    final apply = widget.onMixIn ??
+        (MixInPool p, {required bool on, required double weight}) =>
+            p == MixInPool.frequentlyPlayed
+                ? mgr.setMixFrequentlyPlayed(enabled: on, weight: weight)
+                : mgr.setMixRecentlyAdded(enabled: on, weight: weight);
+    _run(() => apply(pool, on: on, weight: weight));
+  }
 
   void _setMood(MoodFilter mood) {
     final apply = widget.onMood ?? AutoDJManager().setMood;
@@ -846,6 +887,114 @@ class _AutoDjQuickConfigState extends State<AutoDjQuickConfig> {
     );
   }
 
+  /// Mix in: its heading over the two mix-ins.
+  Widget _mixIn(AppLocalizations l) {
+    final blocked =
+        autoDjMixInBlocked(l, home: widget.home, set: widget.chosen);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+            child: Text(l.autoDjMixIn.toUpperCase(),
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.4,
+                    color: VelvetColors.textSecondary)),
+          ),
+          for (final pool in MixInPool.values) _mixInRow(l, pool, blocked),
+        ],
+      ),
+    );
+  }
+
+  /// One mix-in, as Sonic similarity is drawn: its name, Off or its weight
+  /// as a percent, and a switch that applies at once; while on, its weight
+  /// slider, the sheet's scale, applied once a drag lets go. Where no server
+  /// taking part takes the weights, the reason stands in the value and the
+  /// switch can't be flipped, as for sonic similarity.
+  Widget _mixInRow(AppLocalizations l, MixInPool pool, String? blocked) {
+    final frequent = pool == MixInPool.frequentlyPlayed;
+    final name = frequent ? 'frequently-played' : 'recently-added';
+    final title = mixInTitle(l, pool);
+    final on = blocked == null && _mixOn(pool);
+    final weight = _mixDraft[pool] ?? _mixWeight(pool);
+    final value = blocked ??
+        (on ? l.autoDjPercent((weight * 100).round()) : l.commonOff);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 4, 8, on ? 0 : 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: blocked == null
+                              ? VelvetColors.textPrimary
+                              : VelvetColors.textSecondary)),
+                  const SizedBox(height: 2),
+                  Text(value,
+                      key: ValueKey('quick-config-mix-$name-value'),
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          color: on
+                              ? VelvetColors.primary
+                              : VelvetColors.textSecondary)),
+                ],
+              ),
+            ),
+            Semantics(
+              label: title,
+              child: Switch(
+                key: ValueKey('quick-config-mix-$name'),
+                value: on,
+                onChanged: blocked == null
+                    ? (v) => _setMixIn(pool, on: v, weight: _mixWeight(pool))
+                    : null,
+                activeThumbColor: VelvetColors.primary,
+                inactiveThumbColor: VelvetColors.textSecondary,
+              ),
+            ),
+          ]),
+          if (on)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: SizedBox(
+                height: 44,
+                child: autoDjSlider(
+                  key: ValueKey('quick-config-mix-$name-weight'),
+                  value: weight,
+                  min: AutoDJManager.minMixInWeight,
+                  max: 1,
+                  divisions: 19,
+                  label: title,
+                  spoken: (v) => l.autoDjPercent((v * 100).round()),
+                  onChanged: (v) => setState(
+                      () => _mixDraft[pool] = AutoDJManager.snapMixInWeight(v)),
+                  onChangeEnd: (v) => _setMixIn(pool,
+                      on: _mixOn(pool),
+                      weight: AutoDJManager.snapMixInWeight(v)),
+                  inactiveTrack: VelvetColors.border2,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _settingsLink(AppLocalizations l) => InkWell(
         key: const ValueKey('quick-config-settings'),
         onTap: widget.onOpenSettings,
@@ -915,6 +1064,8 @@ class _AutoDjQuickConfigState extends State<AutoDjQuickConfig> {
           ],
           _divider(),
           _moodRow(l),
+          _divider(),
+          _mixIn(l),
           _divider(),
           _settingsLink(l),
         ],

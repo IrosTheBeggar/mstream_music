@@ -5533,6 +5533,15 @@ class AppLocalizationsRu extends AppLocalizations {
   String get autoDjMatch => 'Сочетаемость';
 
   @override
+  String get autoDjMixIn => 'Подмешивать';
+
+  @override
+  String get autoDjMixFrequentlyPlayed => 'Часто слушаемые';
+
+  @override
+  String get autoDjMixRecentlyAdded => 'Недавно добавленные';
+
+  @override
   String get autoDjLearnFromSkips => 'Учитывать пропуски';
 
   @override

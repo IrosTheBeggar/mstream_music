@@ -5391,6 +5391,15 @@ class AppLocalizationsPt extends AppLocalizations {
   String get autoDjMatch => 'Afinidade';
 
   @override
+  String get autoDjMixIn => 'Misturar';
+
+  @override
+  String get autoDjMixFrequentlyPlayed => 'Tocadas com frequência';
+
+  @override
+  String get autoDjMixRecentlyAdded => 'Adicionadas recentemente';
+
+  @override
   String get autoDjLearnFromSkips => 'Aprender com músicas puladas';
 
   @override

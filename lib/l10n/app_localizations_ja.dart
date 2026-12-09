@@ -5155,6 +5155,15 @@ class AppLocalizationsJa extends AppLocalizations {
   String get autoDjMatch => 'マッチング';
 
   @override
+  String get autoDjMixIn => 'ミックス';
+
+  @override
+  String get autoDjMixFrequentlyPlayed => 'よく聴く曲';
+
+  @override
+  String get autoDjMixRecentlyAdded => '最近追加された曲';
+
+  @override
   String get autoDjLearnFromSkips => 'スキップから学習';
 
   @override

@@ -6096,6 +6096,9 @@ class AudioPlayerHandler extends BaseAudioHandler
           // Each server's own library rules — rating, vpaths, genre — plus
           // the app-level ones that mean the same everywhere.
           ...mgr.libraryFilters(server),
+          // Mix in, to this server only when it takes the keys: one below
+          // Auto DJ generation 2 still answers, without them.
+          ...mgr.mixInWire(server),
           // Every server is asked for the whole batch; the best across all
           // of them are queued below.
           ...mgr.batchParams,
@@ -6723,6 +6726,9 @@ class AudioPlayerHandler extends BaseAudioHandler
         // Rating, vpaths, genre and track length — shared with the
         // "Surprise me" opener so the two can't drift apart again.
         ...mgr.libraryFilters(autoDJServer!),
+        // Mix in: frequently played and recently added, only to a server
+        // that takes the keys (Server.mixInUsable); an older one 400s them.
+        ...mgr.mixInWire(autoDJServer!),
         // Songs per fetch (mStream #966). Stripped by the capability filter
         // for a server known to predate it.
         ...mgr.batchParams,

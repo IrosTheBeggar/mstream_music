@@ -1,9 +1,11 @@
 // The Auto DJ screen (screens/auto_dj.dart): Start, the session card, then
-// Filters and Match. Under Sonic similarity sit Learn from skips and Seeds,
+// Filters, Match and Mix in. Under Sonic similarity sit Learn from skips and Seeds,
 // lit while sonic picks run; while they don't — switched off, or the server
 // can't — both are dimmed together, take no taps and read as disabled. Seeds
 // opens the Seeds page. Learn from skips also dims alone, saying why, where
-// no server takes the negatives it would teach.
+// no server takes the negatives it would teach. Mix in's two rows each open
+// a sheet of a switch and a weight, and say "Needs a newer server", inert,
+// where no server taking part is at Auto DJ generation 2.
 //
 // A fake audio handler stands in for the player: nothing playing, the DJ off,
 // the seeds surface the Seeds page reads, and a record of the custom actions
@@ -31,6 +33,8 @@ import 'package:mstream_music/singletons/media.dart';
 import 'package:mstream_music/singletons/server_list.dart';
 import 'package:mstream_music/theme/velvet_theme.dart';
 import 'package:mstream_music/util/auto_dj_seeds.dart';
+import 'package:mstream_music/widgets/auto_dj_quick_config.dart'
+    show AutoDjQuickConfig;
 import 'package:mstream_music/widgets/federation_widgets.dart' show FedCard;
 import 'package:mstream_music/widgets/seed_art.dart';
 import 'package:rxdart/rxdart.dart';
@@ -153,6 +157,10 @@ void main() {
       ..sonicMinSimilarity = 0.55
       ..sonicAnchorMode = SonicAnchorMode.rolling
       ..learnFromSkips = false
+      ..mixFrequentlyPlayedEnabled = false
+      ..mixFrequentlyPlayedWeight = AutoDJManager.defaultMixInWeight
+      ..mixRecentlyAddedEnabled = false
+      ..mixRecentlyAddedWeight = AutoDJManager.defaultMixInWeight
       ..harmonicMixingEnabled = false
       ..bpmContinuityEnabled = false
       ..keywordFilterEnabled = false
@@ -220,20 +228,22 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('Filters, then Match: each card holds its own rows, in order',
-      (tester) async {
+  testWidgets('Filters, Match, then Mix in: each card holds its own rows, in '
+      'order', (tester) async {
     await pumpScreen(tester);
     expect(find.text('Must match'), findsNothing);
     expect(find.text('Prefer'), findsNothing);
 
     final cards = find.byType(FedCard);
-    expect(cards, findsNWidgets(3));
+    expect(cards, findsNWidgets(4));
     final filters = cards.at(1);
     final match = cards.at(2);
+    final mixIn = cards.at(3);
     const filterRows = ['mood', 'genres', 'rating', 'length', 'skip-words'];
     const matchRows = [
       'sonic', 'learn-skips', 'seeds', 'tempo', 'harmonic', //
     ];
+    const mixInRows = ['mix-frequently-played', 'mix-recently-added'];
     for (final name in filterRows) {
       expect(
           find.descendant(
@@ -248,6 +258,13 @@ void main() {
           findsOneWidget,
           reason: '$name under Match');
     }
+    for (final name in mixInRows) {
+      expect(
+          find.descendant(
+              of: mixIn, matching: find.byKey(ValueKey('auto-dj-row-$name'))),
+          findsOneWidget,
+          reason: '$name under Mix in');
+    }
 
     // Top to bottom: each header over its card, the rows in the board's
     // order.
@@ -257,6 +274,8 @@ void main() {
       for (final name in filterRows) find.byKey(ValueKey('auto-dj-row-$name')),
       find.text('Match'),
       for (final name in matchRows) find.byKey(ValueKey('auto-dj-row-$name')),
+      find.text('Mix in'),
+      for (final name in mixInRows) find.byKey(ValueKey('auto-dj-row-$name')),
     ];
     for (var i = 1; i < order.length; i++) {
       expect(top(order[i]), greaterThan(top(order[i - 1])),
@@ -491,5 +510,210 @@ void main() {
                 find.byKey(const ValueKey('auto-dj-harmonic-switch')))
             .value,
         isTrue);
+  });
+
+  group('Mix in', () {
+    final frequent =
+        find.byKey(const ValueKey('auto-dj-row-mix-frequently-played'));
+    final recent = find.byKey(const ValueKey('auto-dj-row-mix-recently-added'));
+
+    String rowValue(WidgetTester tester, Finder row) => tester
+        .widgetList<Text>(find.descendant(of: row, matching: find.byType(Text)))
+        .last
+        .data!;
+
+    testWidgets('at generation 2: Off by default, a percent once on, a '
+        'chevron each', (tester) async {
+      home.autoDjGeneration = 2;
+      await pumpScreen(tester);
+      expect(find.text('Frequently played'), findsOneWidget);
+      expect(find.text('Recently added'), findsOneWidget);
+      expect(rowValue(tester, frequent), 'Off');
+      expect(rowValue(tester, recent), 'Off');
+      for (final row in [frequent, recent]) {
+        expect(find.descendant(of: row, matching: find.byIcon(Icons.chevron_right)),
+            findsOneWidget);
+      }
+
+      mgr
+        ..mixRecentlyAddedEnabled = true
+        ..mixRecentlyAddedWeight = 0.4;
+      await tester.pumpWidget(const SizedBox());
+      await pumpScreen(tester);
+      expect(rowValue(tester, frequent), 'Off');
+      expect(rowValue(tester, recent), '40%');
+      expect(
+          tester
+              .widget<Text>(find.descendant(of: recent, matching: find.text('40%')))
+              .style
+              ?.color,
+          VelvetColors.primary,
+          reason: 'amber while it shapes the picks');
+    });
+
+    testWidgets('a row opens its sheet: the title switch and the weight '
+        'slider; Done saves', (tester) async {
+      home.autoDjGeneration = 2;
+      await pumpScreen(tester);
+      await tester.tap(frequent);
+      await tester.pumpAndSettle();
+
+      final sw = find.byKey(const ValueKey('auto-dj-mix-in-switch'));
+      final slider = find.byKey(const ValueKey('auto-dj-mix-in-slider'));
+      final value = find.byKey(const ValueKey('auto-dj-sheet-value'));
+      expect(find.text('Frequently played'), findsNWidgets(2),
+          reason: 'the row, and the sheet\'s title');
+      expect(tester.widget<Switch>(sw).value, isFalse);
+      expect(tester.widget<Text>(value).data, 'Off');
+      expect(tester.widget<Slider>(slider).onChanged, isNull,
+          reason: 'the weight waits for the switch');
+      expect(tester.widget<Slider>(slider).min, 0.05);
+      expect(tester.widget<Slider>(slider).max, 1);
+      expect(tester.widget<Slider>(slider).divisions, 19);
+      expect(tester.widget<Slider>(slider).value, 0.25);
+
+      await tester.tap(sw);
+      await tester.pump();
+      expect(tester.widget<Text>(value).data, '25%');
+      // Up the slider: its right end is 100%.
+      tester.widget<Slider>(slider).onChanged!(0.6);
+      await tester.pump();
+      expect(tester.widget<Text>(value).data, '60%');
+      expect(mgr.mixFrequentlyPlayedEnabled, isFalse,
+          reason: 'nothing applies before Done');
+
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('auto-dj-sheet-done')));
+        for (var i = 0; i < 400; i++) {
+          try {
+            final saved = jsonDecode(savedFile().readAsStringSync()) as Map;
+            if (saved['mixFrequentlyPlayedEnabled'] == true) break;
+          } catch (_) {}
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(mgr.mixFrequentlyPlayedEnabled, isTrue);
+      expect(mgr.mixFrequentlyPlayedWeight, 0.6);
+      expect(mgr.mixRecentlyAddedEnabled, isFalse);
+      final saved = jsonDecode(savedFile().readAsStringSync()) as Map;
+      expect(saved['mixFrequentlyPlayedEnabled'], isTrue);
+      expect(saved['mixFrequentlyPlayedWeight'], 0.6);
+      expect(find.byKey(const ValueKey('auto-dj-mix-in-switch')), findsNothing);
+      expect(rowValue(tester, frequent), '60%');
+    });
+
+    testWidgets('closing the sheet any other way changes nothing',
+        (tester) async {
+      home.autoDjGeneration = 2;
+      await pumpScreen(tester);
+      await tester.tap(recent);
+      await tester.pumpAndSettle();
+      expect(find.text('Recently added'), findsNWidgets(2));
+      await tester.tap(find.byKey(const ValueKey('auto-dj-mix-in-switch')));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pumpAndSettle();
+      expect(mgr.mixRecentlyAddedEnabled, isFalse);
+      expect(rowValue(tester, recent), 'Off');
+    });
+
+    for (final generation in [null, 1]) {
+      testWidgets('at generation $generation: "Needs a newer server", greyed '
+          'and inert', (tester) async {
+        home.autoDjGeneration = generation;
+        // Set on, to show the row says why rather than the value.
+        mgr.mixFrequentlyPlayedEnabled = true;
+        await pumpScreen(tester);
+        for (final row in [frequent, recent]) {
+          expect(rowValue(tester, row), 'Needs a newer server');
+          expect(
+              find.descendant(of: row, matching: find.byIcon(Icons.chevron_right)),
+              findsNothing);
+          await tester.tap(row, warnIfMissed: false);
+          await tester.pumpAndSettle();
+          expect(find.byKey(const ValueKey('auto-dj-mix-in-switch')),
+              findsNothing);
+        }
+      });
+    }
+
+    testWidgets('a change in quick config shows on the row, and the reverse',
+        (tester) async {
+      home.autoDjGeneration = 2;
+      tester.view.physicalSize = const Size(390 * 3, 1400 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      // The screen, and quick config over it, as the pop-up opens over the
+      // app; its other changes go nowhere.
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: appSupportedLocales,
+        home: Stack(children: [
+          const AutoDJScreen(),
+          Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              width: 318,
+              height: 600,
+              child: AutoDjQuickConfig(
+                servers: [home],
+                chosen: [home],
+                home: home,
+                sitOut: (_) => null,
+                connecting: (_) => false,
+                onPlayFrom: (_) async {},
+                onSonic: ({required bool on}) async {},
+                onMatch: (_) async {},
+                onMood: (_) async {},
+              ),
+            ),
+          ),
+        ]),
+      ));
+      await tester.pump();
+      expect(rowValue(tester, recent), 'Off');
+
+      await tapAndSave(
+          tester, find.byKey(const ValueKey('quick-config-mix-recently-added')),
+          key: 'mixRecentlyAddedEnabled', value: true);
+      expect(rowValue(tester, recent), '25%');
+
+      // The sheet's Done goes through the same setter; the pop-up follows.
+      await tester.runAsync(
+          () => mgr.setMixRecentlyAdded(enabled: true, weight: 0.7));
+      await tester.pump();
+      expect(rowValue(tester, recent), '70%');
+      expect(
+          tester
+              .widget<Text>(find.byKey(
+                  const ValueKey('quick-config-mix-recently-added-value')))
+              .data,
+          '70%');
+    });
+
+    testWidgets('with several servers, one at generation 2 is enough',
+        (tester) async {
+      final nas = Server('https://nas.example.com', 'u', 'p', 'JWT', 'nas')
+        ..serverVersion = '6.33.0'
+        ..discoveryEnabled = true
+        ..discoveryReady = true
+        ..autoDjGeneration = 2;
+      ServerManager().serverList.add(nas);
+      mgr
+        ..playFromServer = 'home'
+        ..playFromServers = const ['home', 'nas'];
+      await pumpScreen(tester);
+      expect(rowValue(tester, frequent), 'Off');
+      expect(
+          find.descendant(of: frequent, matching: find.byIcon(Icons.chevron_right)),
+          findsOneWidget);
+
+      nas.autoDjGeneration = 1;
+      await tester.pumpWidget(const SizedBox());
+      await pumpScreen(tester);
+      expect(rowValue(tester, frequent), 'Needs a newer server');
+    });
   });
 }

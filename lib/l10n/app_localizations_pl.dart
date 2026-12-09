@@ -5525,6 +5525,15 @@ class AppLocalizationsPl extends AppLocalizations {
   String get autoDjMatch => 'Dopasowanie';
 
   @override
+  String get autoDjMixIn => 'Domieszaj';
+
+  @override
+  String get autoDjMixFrequentlyPlayed => 'Często słuchane';
+
+  @override
+  String get autoDjMixRecentlyAdded => 'Ostatnio dodane';
+
+  @override
   String get autoDjLearnFromSkips => 'Ucz się na pominięciach';
 
   @override
