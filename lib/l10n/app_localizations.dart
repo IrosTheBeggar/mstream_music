@@ -10963,6 +10963,90 @@ abstract class AppLocalizations {
   /// **'Couldn\'t save the playlist.'**
   String get queueSaveFailed;
 
+  /// Red row last in a song's options sheet on an open server playlist: removes that one song from the playlist (the song stays in the library).
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from playlist'**
+  String get playlistRemoveSong;
+
+  /// Snackbar after a song was removed from the playlist {playlist}.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed from \"{playlist}\"'**
+  String playlistRemoved(String playlist);
+
+  /// Snackbar when removing a song from a playlist failed (often: the server could not be reached). The song is back on the page.
+  ///
+  /// In en, this message translates to:
+  /// **'The song couldn\'t be removed. Try again.'**
+  String get playlistRemoveFailed;
+
+  /// Row in a song's options sheet on an open server playlist, and the title of the page it opens, where the playlist's songs are dragged into a new order.
+  ///
+  /// In en, this message translates to:
+  /// **'Reorder playlist'**
+  String get playlistReorder;
+
+  /// Hint at the top of the Reorder playlist page.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag a song by its handle to move it. Nothing changes on the server until you save.'**
+  String get playlistReorderHint;
+
+  /// Snackbar after the new order was saved to the server.
+  ///
+  /// In en, this message translates to:
+  /// **'New order saved'**
+  String get playlistReorderSaved;
+
+  /// Snackbar when the playlist changed on the server (another device) after the Reorder page opened, so the new order was not saved and the page was reloaded.
+  ///
+  /// In en, this message translates to:
+  /// **'The playlist changed on the server, so the new order wasn\'t saved. It now shows what the server has — try again.'**
+  String get playlistReorderChanged;
+
+  /// Shown on the Reorder playlist page when Save failed (often: the server could not be reached). The page stays open with the moves kept, so Save can be tapped again.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the new order. Your moves are still here; tap Save to try again.'**
+  String get playlistReorderFailed;
+
+  /// Dialog title when leaving the Reorder playlist page with unsaved moves.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard the new order?'**
+  String get playlistReorderDiscard;
+
+  /// Button in that dialog: leave and drop the moves.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard'**
+  String get playlistReorderDiscardAction;
+
+  /// Button in that dialog: stay on the page.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep editing'**
+  String get playlistReorderKeepEditing;
+
+  /// Screen-reader action on a row of the Reorder playlist page: move the song one place up.
+  ///
+  /// In en, this message translates to:
+  /// **'Move up'**
+  String get playlistReorderMoveUp;
+
+  /// Screen-reader action on a row of the Reorder playlist page: move the song one place down.
+  ///
+  /// In en, this message translates to:
+  /// **'Move down'**
+  String get playlistReorderMoveDown;
+
+  /// Screen-reader label of a row's drag handle on the Reorder playlist page; {title} is the song.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag to move {title}'**
+  String playlistReorderGrip(String title);
+
   /// No description provided for @keepOffline.
   ///
   /// In en, this message translates to:

@@ -7311,6 +7311,56 @@ class AppLocalizationsRu extends AppLocalizations {
   String get queueSaveFailed => 'Не удалось сохранить плейлист.';
 
   @override
+  String get playlistRemoveSong => 'Убрать из плейлиста';
+
+  @override
+  String playlistRemoved(String playlist) {
+    return 'Убрано из плейлиста «$playlist»';
+  }
+
+  @override
+  String get playlistRemoveFailed =>
+      'Не удалось убрать трек. Попробуйте ещё раз.';
+
+  @override
+  String get playlistReorder => 'Изменить порядок треков';
+
+  @override
+  String get playlistReorderHint =>
+      'Перетащите трек за маркер, чтобы переместить его. На сервере ничего не изменится, пока вы не сохраните.';
+
+  @override
+  String get playlistReorderSaved => 'Новый порядок сохранён';
+
+  @override
+  String get playlistReorderChanged =>
+      'Плейлист изменился на сервере, поэтому новый порядок не сохранён. Теперь он показывает то, что есть на сервере, — попробуйте ещё раз.';
+
+  @override
+  String get playlistReorderFailed =>
+      'Не удалось сохранить новый порядок. Ваши изменения на месте — нажмите «Сохранить», чтобы попробовать ещё раз.';
+
+  @override
+  String get playlistReorderDiscard => 'Не сохранять новый порядок?';
+
+  @override
+  String get playlistReorderDiscardAction => 'Не сохранять';
+
+  @override
+  String get playlistReorderKeepEditing => 'Продолжить';
+
+  @override
+  String get playlistReorderMoveUp => 'Переместить вверх';
+
+  @override
+  String get playlistReorderMoveDown => 'Переместить вниз';
+
+  @override
+  String playlistReorderGrip(String title) {
+    return 'Перетащите, чтобы переместить трек «$title»';
+  }
+
+  @override
   String get keepOffline => 'Хранить офлайн';
 
   @override

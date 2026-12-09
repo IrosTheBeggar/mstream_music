@@ -374,6 +374,19 @@ const ServerVersion playlistRenameFloor = ServerVersion(5, 16, 0, '5.16.0');
 bool playlistRenameKnownUnsupported(ServerVersion? v) =>
     knownOlderThan(v, playlistRenameFloor);
 
+/// Reordering a playlist rewrites it whole (playlist/save — there is no
+/// move route), so it is only safe where playlist/load answers EVERY row.
+/// Before 6.0.0 it skipped a row whose library the user can no longer reach
+/// (5.x src/api/db.js: a row whose vpath does not resolve is `continue`d
+/// past), and a save built from that answer would delete those rows for
+/// good. 6.0.0 keeps every row, with `metadata: {}` where nothing is known.
+const ServerVersion playlistReorderFloor = ServerVersion(6, 0, 0, '6.0.0');
+
+/// True when the server is known to predate a complete playlist/load — the
+/// cue to leave Reorder playlist out of the menu.
+bool playlistReorderKnownUnsupported(ServerVersion? v) =>
+    knownOlderThan(v, playlistReorderFloor);
+
 /// Sonic similarity needs 6.15.2. Separate from the block above because it
 /// landed two months later — a 6.7.1..6.14 server has the filters but not
 /// this, which is the band where the switch is shown but disabled.

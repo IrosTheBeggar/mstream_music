@@ -1767,16 +1767,83 @@ class ApiManager {
     }
   }
 
+  /// The browser rows for one `POST /api/v1/playlist/load` answer, in its
+  /// order, each carrying its row id ([DisplayItem.playlistRowId]: `id`
+  /// since 6.0, `lokiId` on 5.x — 6.x sends both, the same number). A row
+  /// whose file is gone keeps its slot with `metadata: {}`.
+  static List<DisplayItem> playlistRows(Server? server, dynamic res) {
+    final List<DisplayItem> rows = [];
+    for (final e in res as List) {
+      final rawId = e['id'] ?? e['lokiId'];
+      rows.add(DisplayItem(server, e['filepath'], 'file', '/${e['filepath']}',
+          Icon(Icons.music_note, color: VelvetColors.accent), null)
+        ..metadata = MusicMetadata.fromServerMap(e['metadata'])
+        ..playlistRowId = rawId is num ? rawId.toInt() : null);
+    }
+    return rows;
+  }
+
+  /// A playlist's rows as the server has them now, without touching the
+  /// back-stack (the playlist editor reloads the open page with it). Not
+  /// cancelable by Back: an edit's reload must land. Throws on failure.
+  ///
+  /// Always the server, never the library copy ([_sourceFor] is not asked):
+  /// an edit is checked against what the server holds, and the copy has no
+  /// row ids to check by.
+  Future<List<DisplayItem>> loadPlaylistRows(
+      Server server, String playlistName) async {
+    final res = await makeServerCall(server, '/api/v1/playlist/load',
+        {'playlistname': playlistName}, 'POST', cancelable: false);
+    return playlistRows(server, res);
+  }
+
+  /// POST /api/v1/playlist/remove-song — removes the ONE playlist row
+  /// [rowId] (a playlist may hold the same file twice; the id says which).
+  /// Sent as `lokiid`: 5.x accepts only that (an integer), 6.x either `id`
+  /// or `lokiid` but never both. A row that is gone, or not the caller's,
+  /// answers 404 on 6.x and 500 on 5.x. Throws on failure.
+  ///
+  /// Online only: unlike the other playlist writes this one is never
+  /// queued (there is no [OutboxOp] for it — a queued write is replayed by
+  /// path, and a path cannot say which of two copies to remove). The
+  /// editor does not offer it while the library copy is being browsed, and
+  /// keeps the copy in step itself afterwards ([mirrorPlaylist]).
+  Future<void> removeSongFromPlaylist(Server server, int rowId) async {
+    await makeServerCall(
+        server, '/api/v1/playlist/remove-song', {'lokiid': rowId}, 'POST',
+        cancelable: false);
+  }
+
+  /// Writes [playlist]'s songs, as the server now has them, into the
+  /// library copy, so offline browsing agrees with the server without
+  /// waiting for a sync. For a write the server has already taken (a
+  /// remove-song): nothing is queued and nothing is sent. [filepaths] are
+  /// the remaining rows' paths, in order. A no-op with no library index.
+  void mirrorPlaylist(Server server, String playlist, List<String> filepaths) {
+    OutboxManager().applyLocally(server, OutboxOp.playlistSave, {
+      'title': playlist,
+      'songs': [
+        for (final f in filepaths) f.startsWith('/') ? f.substring(1) : f,
+      ],
+    });
+  }
+
   Future<void> getPlaylistContents(String playlistName,
       {Server? useThisServer}) async {
     try {
       final server = _browseServer(useThisServer);
+      // From the server, each row carries its row id (what the playlist
+      // editor removes and reorders by); from the library copy none does —
+      // the index keeps a playlist's paths, not the server's row ids — so
+      // the editor's actions are not offered offline.
       final list =
           await _sourceFor(server).playlistContents(server, playlistName);
       // Name the frame so the subheader can label it, the toolbar can offer
       // the album-style controls, and an empty result reads as "playlist is
-      // empty" rather than a blank list.
-      BrowserManager().addListToStack(list, playlist: playlistName);
+      // empty" rather than a blank list. And its server: an edit's late
+      // answer finds its own page by both.
+      BrowserManager().addListToStack(list,
+          playlist: playlistName, playlistServer: server);
     } catch (err) {
       _browseFailed('getPlaylistContents', err);
     }

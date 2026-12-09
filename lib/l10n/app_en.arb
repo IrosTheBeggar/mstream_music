@@ -8126,6 +8126,72 @@
   "@queueSaveFailed": {
     "description": "Snackbar when the playlist save request fails."
   },
+  "playlistRemoveSong": "Remove from playlist",
+  "@playlistRemoveSong": {
+    "description": "Red row last in a song's options sheet on an open server playlist: removes that one song from the playlist (the song stays in the library)."
+  },
+  "playlistRemoved": "Removed from \"{playlist}\"",
+  "@playlistRemoved": {
+    "description": "Snackbar after a song was removed from the playlist {playlist}.",
+    "placeholders": {
+      "playlist": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistRemoveFailed": "The song couldn't be removed. Try again.",
+  "@playlistRemoveFailed": {
+    "description": "Snackbar when removing a song from a playlist failed (often: the server could not be reached). The song is back on the page."
+  },
+  "playlistReorder": "Reorder playlist",
+  "@playlistReorder": {
+    "description": "Row in a song's options sheet on an open server playlist, and the title of the page it opens, where the playlist's songs are dragged into a new order."
+  },
+  "playlistReorderHint": "Drag a song by its handle to move it. Nothing changes on the server until you save.",
+  "@playlistReorderHint": {
+    "description": "Hint at the top of the Reorder playlist page."
+  },
+  "playlistReorderSaved": "New order saved",
+  "@playlistReorderSaved": {
+    "description": "Snackbar after the new order was saved to the server."
+  },
+  "playlistReorderChanged": "The playlist changed on the server, so the new order wasn't saved. It now shows what the server has — try again.",
+  "@playlistReorderChanged": {
+    "description": "Snackbar when the playlist changed on the server (another device) after the Reorder page opened, so the new order was not saved and the page was reloaded."
+  },
+  "playlistReorderFailed": "Couldn't save the new order. Your moves are still here; tap Save to try again.",
+  "@playlistReorderFailed": {
+    "description": "Shown on the Reorder playlist page when Save failed (often: the server could not be reached). The page stays open with the moves kept, so Save can be tapped again."
+  },
+  "playlistReorderDiscard": "Discard the new order?",
+  "@playlistReorderDiscard": {
+    "description": "Dialog title when leaving the Reorder playlist page with unsaved moves."
+  },
+  "playlistReorderDiscardAction": "Discard",
+  "@playlistReorderDiscardAction": {
+    "description": "Button in that dialog: leave and drop the moves."
+  },
+  "playlistReorderKeepEditing": "Keep editing",
+  "@playlistReorderKeepEditing": {
+    "description": "Button in that dialog: stay on the page."
+  },
+  "playlistReorderMoveUp": "Move up",
+  "@playlistReorderMoveUp": {
+    "description": "Screen-reader action on a row of the Reorder playlist page: move the song one place up."
+  },
+  "playlistReorderMoveDown": "Move down",
+  "@playlistReorderMoveDown": {
+    "description": "Screen-reader action on a row of the Reorder playlist page: move the song one place down."
+  },
+  "playlistReorderGrip": "Drag to move {title}",
+  "@playlistReorderGrip": {
+    "description": "Screen-reader label of a row's drag handle on the Reorder playlist page; {title} is the song.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
   "keepOffline": "Keep offline",
   "keepOfflineOn": "Kept offline",
   "keepOfflineHelp": "Downloaded and kept in sync on this device.",

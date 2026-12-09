@@ -7145,6 +7145,55 @@ class AppLocalizationsIt extends AppLocalizations {
   String get queueSaveFailed => 'Impossibile salvare la playlist.';
 
   @override
+  String get playlistRemoveSong => 'Rimuovi dalla playlist';
+
+  @override
+  String playlistRemoved(String playlist) {
+    return 'Rimosso da “$playlist”';
+  }
+
+  @override
+  String get playlistRemoveFailed => 'Impossibile rimuovere il brano. Riprova.';
+
+  @override
+  String get playlistReorder => 'Riordina playlist';
+
+  @override
+  String get playlistReorderHint =>
+      'Trascina un brano dalla maniglia per spostarlo. Sul server non cambia nulla finché non salvi.';
+
+  @override
+  String get playlistReorderSaved => 'Nuovo ordine salvato';
+
+  @override
+  String get playlistReorderChanged =>
+      'La playlist è cambiata sul server, quindi il nuovo ordine non è stato salvato. Ora mostra ciò che c’è sul server: riprova.';
+
+  @override
+  String get playlistReorderFailed =>
+      'Impossibile salvare il nuovo ordine. Le modifiche sono ancora qui: tocca Salva per riprovare.';
+
+  @override
+  String get playlistReorderDiscard => 'Scartare il nuovo ordine?';
+
+  @override
+  String get playlistReorderDiscardAction => 'Scarta';
+
+  @override
+  String get playlistReorderKeepEditing => 'Continua a modificare';
+
+  @override
+  String get playlistReorderMoveUp => 'Sposta su';
+
+  @override
+  String get playlistReorderMoveDown => 'Sposta giù';
+
+  @override
+  String playlistReorderGrip(String title) {
+    return 'Trascina per spostare $title';
+  }
+
+  @override
   String get keepOffline => 'Tieni offline';
 
   @override

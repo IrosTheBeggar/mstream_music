@@ -56,21 +56,9 @@ class HttpLibrarySource implements LibrarySource {
   Future<List<DisplayItem>> playlistContents(Server s, String playlist) async {
     final res = await api.makeServerCall(
         s, '/api/v1/playlist/load', {'playlistname': playlist}, 'POST');
-    return _trackRows(s, res, subtitle: (_) => null);
-  }
-
-  /// The `[{filepath, metadata}]` rows the playlist, rated and recent
-  /// endpoints share.
-  List<DisplayItem> _trackRows(Server s, dynamic res,
-      {required String? Function(MusicMetadata) subtitle}) {
-    final List<DisplayItem> out = [];
-    for (final e in res as List) {
-      final m = MusicMetadata.fromServerMap(e['metadata']);
-      out.add(DisplayItem(s, e['filepath'], 'file', '/${e['filepath']}',
-          Icon(Icons.music_note, color: VelvetColors.accent), subtitle(m))
-        ..metadata = m);
-    }
-    return out;
+    // Each row with its row id: Remove from playlist and Reorder playlist
+    // are offered only on rows that carry one (util/playlist_edit.dart).
+    return ApiManager.playlistRows(s, res);
   }
 
   /// The server's grouped search: artists, albums, tracks, then file and

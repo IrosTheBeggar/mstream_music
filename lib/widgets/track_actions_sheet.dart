@@ -40,8 +40,15 @@ import 'star_rating.dart';
 /// copy gate is open (the caller's page knows both). [onDelete] adds a red
 /// "Delete from this phone" row last, for a file on this phone; it runs
 /// once the sheet has closed, and asks before deleting.
+///
+/// A song on an open server playlist's page: [onReorderPlaylist] adds
+/// "Reorder playlist" (after Add to playlist), [onRemoveFromPlaylist] a red
+/// "Remove from playlist" row last. Each runs once the sheet has closed.
 void showTrackActionsSheet(BuildContext context, DisplayItem item,
-    {TrackSheetKeep? keep, VoidCallback? onDelete}) {
+    {TrackSheetKeep? keep,
+    VoidCallback? onDelete,
+    VoidCallback? onReorderPlaylist,
+    VoidCallback? onRemoveFromPlaylist}) {
   showModalBottomSheet(
     context: context,
     backgroundColor: VelvetColors.surface,
@@ -54,7 +61,12 @@ void showTrackActionsSheet(BuildContext context, DisplayItem item,
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
     ),
     builder: (_) => TrackActionsSheet(
-        item: item, parentContext: context, keep: keep, onDelete: onDelete),
+        item: item,
+        parentContext: context,
+        keep: keep,
+        onDelete: onDelete,
+        onReorderPlaylist: onReorderPlaylist,
+        onRemoveFromPlaylist: onRemoveFromPlaylist),
   );
 }
 
@@ -90,12 +102,21 @@ class TrackActionsSheet extends StatelessWidget {
 
   /// A file on this phone: the red "Delete from this phone" row, last.
   final VoidCallback? onDelete;
+
+  /// A song on an open server playlist's page: "Reorder playlist".
+  final VoidCallback? onReorderPlaylist;
+
+  /// A song on an open server playlist's page: the red "Remove from
+  /// playlist" row, last.
+  final VoidCallback? onRemoveFromPlaylist;
   const TrackActionsSheet(
       {super.key,
       required this.item,
       required this.parentContext,
       this.keep,
-      this.onDelete});
+      this.onDelete,
+      this.onReorderPlaylist,
+      this.onRemoveFromPlaylist});
 
   // Floating so it clears the docked mini-player overlay (a plain bottom
   // snackbar renders behind it) — same fix as the browser's other toasts.
@@ -322,6 +343,17 @@ class TrackActionsSheet extends StatelessWidget {
           // route is off the federation allowlist besides).
           if (isServerTrack && item.server?.isFederated != true)
             action(Icons.playlist_add, l.trackAddToPlaylist, _addToPlaylist),
+          if (onReorderPlaylist != null)
+            ListTile(
+              key: const ValueKey('track-sheet-reorder-playlist'),
+              leading: Icon(Icons.swap_vert, color: VelvetColors.textSecondary),
+              title: Text(l.playlistReorder,
+                  style: TextStyle(color: VelvetColors.textPrimary)),
+              onTap: () {
+                Navigator.of(context).pop();
+                onReorderPlaylist!();
+              },
+            ),
           if (isServerTrack) ...[
             // downloadOneFile does its own progress/error snackbars, so no
             // toast here; referenceItem keeps the row's download badge live.
@@ -347,6 +379,22 @@ class TrackActionsSheet extends StatelessWidget {
                 ),
               ));
             }),
+          // Out of the playlist (the song stays in the library): apart and
+          // in red like the phone's Delete, since there is no Undo — the
+          // server has no route to put a row back where it was.
+          if (onRemoveFromPlaylist != null) ...[
+            Divider(color: VelvetColors.border, height: 1),
+            ListTile(
+              key: const ValueKey('track-sheet-remove-from-playlist'),
+              leading: Icon(Icons.playlist_remove, color: VelvetColors.error),
+              title: Text(l.playlistRemoveSong,
+                  style: TextStyle(color: VelvetColors.error)),
+              onTap: () {
+                Navigator.of(context).pop();
+                onRemoveFromPlaylist!();
+              },
+            ),
+          ],
           // The one verb that can't be taken back sits apart, in red.
           if (onDelete != null) ...[
             Divider(color: VelvetColors.border, height: 1),

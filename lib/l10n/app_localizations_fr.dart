@@ -7181,6 +7181,56 @@ class AppLocalizationsFr extends AppLocalizations {
       'Impossible d\'enregistrer la liste de lecture.';
 
   @override
+  String get playlistRemoveSong => 'Retirer de la liste de lecture';
+
+  @override
+  String playlistRemoved(String playlist) {
+    return 'Retiré de « $playlist »';
+  }
+
+  @override
+  String get playlistRemoveFailed =>
+      'Impossible de retirer le morceau. Réessayez.';
+
+  @override
+  String get playlistReorder => 'Réorganiser la liste de lecture';
+
+  @override
+  String get playlistReorderHint =>
+      'Faites glisser un morceau par sa poignée pour le déplacer. Rien ne change sur le serveur tant que vous n\'enregistrez pas.';
+
+  @override
+  String get playlistReorderSaved => 'Nouvel ordre enregistré';
+
+  @override
+  String get playlistReorderChanged =>
+      'La liste de lecture a changé sur le serveur, le nouvel ordre n\'a donc pas été enregistré. Elle affiche maintenant ce que contient le serveur : réessayez.';
+
+  @override
+  String get playlistReorderFailed =>
+      'Impossible d\'enregistrer le nouvel ordre. Vos changements sont conservés : touchez Enregistrer pour réessayer.';
+
+  @override
+  String get playlistReorderDiscard => 'Abandonner le nouvel ordre ?';
+
+  @override
+  String get playlistReorderDiscardAction => 'Abandonner';
+
+  @override
+  String get playlistReorderKeepEditing => 'Continuer à modifier';
+
+  @override
+  String get playlistReorderMoveUp => 'Monter';
+
+  @override
+  String get playlistReorderMoveDown => 'Descendre';
+
+  @override
+  String playlistReorderGrip(String title) {
+    return 'Faire glisser pour déplacer $title';
+  }
+
+  @override
   String get keepOffline => 'Garder hors ligne';
 
   @override
