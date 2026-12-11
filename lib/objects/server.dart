@@ -176,7 +176,8 @@ class Server {
   // The random-songs picker generation the server advertises (mStream #1108:
   // `features.autoDj` on /api, flat `autoDj` on ping). Generation 1 takes the
   // DJ's "less like" negatives — `lessLike` paths, `lessLikeVectors` with a
-  // `lessLikeModelId` — and echoes how it used them. Null from a build too
+  // `lessLikeModelId` — and echoes how it used them; generation 2 the mix-in
+  // weights too ([mixInUsable]). Null from a build too
   // old to say. The number is kept, not a yes/no, so a later generation can
   // be gated with `>=`. Never pinned on a federated peer, unlike
   // [statsVersion]: random-songs is on the federation allowlist, so a peer
@@ -208,6 +209,12 @@ class Server {
       (autoDjGeneration ?? 0) >= 1 &&
       discoveryOn == true &&
       discoveryReady == true;
+
+  /// Whether this server takes Auto DJ's mix-in weights
+  /// (`mixFrequentlyPlayed`, `mixRecentlyAdded`): a picker generation of 2
+  /// or more ([autoDjGeneration]). Nothing else: they need no discovery, and
+  /// a server below 2 refuses the keys with a 400 that would lose the pick.
+  bool get mixInUsable => (autoDjGeneration ?? 0) >= 2;
 
   // authentication is optional (mstream servers can be public OR private)
   String? username;

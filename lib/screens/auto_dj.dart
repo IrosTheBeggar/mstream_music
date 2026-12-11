@@ -8,6 +8,8 @@
 //     Length, Skip words
 //   Match — how each pick fits the music: Sonic similarity, with Learn from
 //     skips and Seeds indented under it, Beat matching, Harmonic mixing
+//   Mix in — what else the picks lean toward: Frequently played, Recently
+//     added
 //
 // Rows never move between off and on, or between one server and several.
 // A setting the server can't do stays in place, greyed, with a reason of a few
@@ -207,6 +209,11 @@ class _AutoDJScreenState extends State<AutoDJScreen> {
               _sonicGroup(l),
               _tempoRow(l),
               _harmonicRow(l),
+            ]),
+            _header(l.autoDjMixIn),
+            FedCard(children: [
+              _mixInRow(l, MixInPool.frequentlyPlayed),
+              _mixInRow(l, MixInPool.recentlyAdded),
             ]),
           ],
         ),
@@ -693,6 +700,37 @@ class _AutoDJScreenState extends State<AutoDJScreen> {
       line: l.autoDjHarmonicHint,
       value: mgr.harmonicMixingEnabled,
       onChanged: (v) => mgr.setHarmonicMixingEnabled(v),
+    );
+  }
+
+  // ── mix in ───────────────────────────────────────────────────────
+
+  /// One mix-in: Off, or its weight as a percent. Where no server taking
+  /// part takes the weights (Server.mixInUsable) it says so instead, greyed
+  /// and inert, as Learn from skips does.
+  Widget _mixInRow(AppLocalizations l, MixInPool pool) {
+    final frequent = pool == MixInPool.frequentlyPlayed;
+    final key = ValueKey(frequent
+        ? 'auto-dj-row-mix-frequently-played'
+        : 'auto-dj-row-mix-recently-added');
+    final title = mixInTitle(l, pool);
+    final reason = autoDjMixInBlocked(l, home: _home, set: _set);
+    if (reason != null) {
+      return _ValueRow(key: key, title: title, value: reason);
+    }
+    final mgr = AutoDJManager();
+    final on = frequent
+        ? mgr.mixFrequentlyPlayedEnabled
+        : mgr.mixRecentlyAddedEnabled;
+    final weight = frequent
+        ? mgr.mixFrequentlyPlayedWeight
+        : mgr.mixRecentlyAddedWeight;
+    return _ValueRow(
+      key: key,
+      title: title,
+      value: on ? l.autoDjPercent((weight * 100).round()) : l.commonOff,
+      tone: on ? AutoDjTone.active : AutoDjTone.neutral,
+      onTap: () => _open((_) => MixInSheet(pool: pool)),
     );
   }
 

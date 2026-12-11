@@ -20,6 +20,7 @@ import 'package:rxdart/rxdart.dart';
 import '../objects/mood_filter.dart';
 import '../objects/server.dart';
 import '../util/auto_dj_seeds.dart';
+import '../util/auto_dj_wire.dart' show mixInParams;
 import '../util/write_chain.dart';
 import 'log_manager.dart';
 
@@ -241,6 +242,24 @@ class AutoDJManager {
   /// start (AudioPlayerHandler._resetAutoDJSession).
   bool clearPinsOnQueueClear = false;
 
+  /// Mix in, the Auto DJ screen's two rows: blend the user's frequently
+  /// played songs (their play history on each server) and the library's
+  /// recently added ones into the picks, as random-songs' `mixFrequentlyPlayed`
+  /// and `mixRecentlyAdded` (mStream Auto DJ generation 2). Each weight is
+  /// the share of the picks steered toward that pool, [minMixInWeight] to 1
+  /// in steps of 0.05. Both off by default, and a file from before them
+  /// reads as off. Soft on the server: they only reorder equally good
+  /// candidates, so they combine with every other setting here. Sent only to
+  /// a server that takes them (Server.mixInUsable), see [mixInWire].
+  bool mixFrequentlyPlayedEnabled = false;
+  double mixFrequentlyPlayedWeight = defaultMixInWeight;
+  bool mixRecentlyAddedEnabled = false;
+  double mixRecentlyAddedWeight = defaultMixInWeight;
+
+  /// About one song in four.
+  static const double defaultMixInWeight = 0.25;
+  static const double minMixInWeight = 0.05;
+
   /// The seed rows auto_dj.json keeps, as the audio handler last saved them
   /// (AudioPlayerHandler.loadPinnedSeeds takes them back in at launch), each
   /// with its own pin: in Drift the rows the user pinned, in Stay close
@@ -383,6 +402,13 @@ class AutoDJManager {
       // throwing away every key after it.
       learnFromSkips = m['learnFromSkips'] == true;
       clearPinsOnQueueClear = m['clearPinsOnQueueClear'] == true;
+      // Newer keys, read like learnFromSkips: a file from before Mix in, or a
+      // junk value, reads as off at the default weight.
+      mixFrequentlyPlayedEnabled = m['mixFrequentlyPlayedEnabled'] == true;
+      mixFrequentlyPlayedWeight =
+          snapMixInWeight(m['mixFrequentlyPlayedWeight']);
+      mixRecentlyAddedEnabled = m['mixRecentlyAddedEnabled'] == true;
+      mixRecentlyAddedWeight = snapMixInWeight(m['mixRecentlyAddedWeight']);
       // One entry at a time, and the reader never throws: this is one try
       // block, and a throw would drop every key after it.
       final pins = m['pinnedSeeds'];
@@ -506,6 +532,10 @@ class AutoDJManager {
       'sonicAnchorMode': sonicAnchorMode.name,
       'learnFromSkips': learnFromSkips,
       'clearPinsOnQueueClear': clearPinsOnQueueClear,
+      'mixFrequentlyPlayedEnabled': mixFrequentlyPlayedEnabled,
+      'mixFrequentlyPlayedWeight': mixFrequentlyPlayedWeight,
+      'mixRecentlyAddedEnabled': mixRecentlyAddedEnabled,
+      'mixRecentlyAddedWeight': mixRecentlyAddedWeight,
       'pinnedSeeds': [for (final s in pinnedSeeds) storedSeedToJson(s)],
       'seedsFrozenAt': seedsFrozenAt?.millisecondsSinceEpoch,
       'sonicSeedPath': sonicSeedPath,
@@ -896,6 +926,46 @@ class AutoDJManager {
     _notify();
     await _save();
   }
+
+  // --- Mix in ---
+
+  /// A stored or chosen mix-in weight on the slider's steps: 0.05 to 1 in
+  /// steps of 0.05. Anything that isn't a finite number is the default.
+  static double snapMixInWeight(dynamic raw) {
+    if (raw is! num || !raw.isFinite) return defaultMixInWeight;
+    final steps = (raw.toDouble() * 20).round().clamp(1, 20);
+    return steps / 20;
+  }
+
+  /// The Auto DJ screen's Frequently played sheet, and quick config's switch
+  /// and weight slider, applied at once.
+  Future<void> setMixFrequentlyPlayed(
+      {required bool enabled, required double weight}) async {
+    mixFrequentlyPlayedEnabled = enabled;
+    mixFrequentlyPlayedWeight = snapMixInWeight(weight);
+    _notify();
+    await _save();
+  }
+
+  /// The Auto DJ screen's Recently added sheet, and quick config's switch
+  /// and weight slider, applied at once.
+  Future<void> setMixRecentlyAdded(
+      {required bool enabled, required double weight}) async {
+    mixRecentlyAddedEnabled = enabled;
+    mixRecentlyAddedWeight = snapMixInWeight(weight);
+    _notify();
+    await _save();
+  }
+
+  /// The mix-in keys of a pick's random-songs body for [server]: each one
+  /// switched on, at its weight, when [server] takes them
+  /// (Server.mixInUsable), else none. Each server of a session across
+  /// several is judged on its own. Deliberately NOT part of [libraryFilters]:
+  /// the "Surprise me" opener is one random song, not a session's mix.
+  Map<String, dynamic> mixInWire(Server server) => mixInParams(server,
+      frequentlyPlayed:
+          mixFrequentlyPlayedEnabled ? mixFrequentlyPlayedWeight : null,
+      recentlyAdded: mixRecentlyAddedEnabled ? mixRecentlyAddedWeight : null);
 
   /// The Seeds page's "Clear pins when the queue is cleared" checkbox,
   /// applied at once. See [clearPinsOnQueueClear].

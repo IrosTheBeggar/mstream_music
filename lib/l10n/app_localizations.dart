@@ -8563,6 +8563,24 @@ abstract class AppLocalizations {
   /// **'Match'**
   String get autoDjMatch;
 
+  /// Auto DJ screen and Auto DJ quick settings: heading over the two Mix in rows (Frequently played, Recently added), which blend those songs into Auto DJ's picks. An imperative or a short noun phrase: "Mix in: frequently played".
+  ///
+  /// In en, this message translates to:
+  /// **'Mix in'**
+  String get autoDjMixIn;
+
+  /// Auto DJ screen and Auto DJ quick settings: row under the Mix in heading, and its sheet's title. While on, some of Auto DJ's picks are steered toward the songs the user plays most.
+  ///
+  /// In en, this message translates to:
+  /// **'Frequently played'**
+  String get autoDjMixFrequentlyPlayed;
+
+  /// Auto DJ screen and Auto DJ quick settings: row under the Mix in heading, and its sheet's title. While on, some of Auto DJ's picks are steered toward the songs added to the library most recently.
+  ///
+  /// In en, this message translates to:
+  /// **'Recently added'**
+  String get autoDjMixRecentlyAdded;
+
   /// Auto DJ screen: switch row under Sonic similarity. While it is on, a song skipped soon after it starts joins the Seeds page's Less like list.
   ///
   /// In en, this message translates to:
@@ -8575,7 +8593,7 @@ abstract class AppLocalizations {
   /// **'Skipping a song will prevent similar songs from being selected'**
   String get autoDjLearnFromSkipsHint;
 
-  /// Shown in place of the line under Learn from skips, and under the Seeds page's Less like header, while no server Auto DJ plays from can take Less like songs.
+  /// Shown in place of the line under Learn from skips, and under the Seeds page's Less like header, while no server Auto DJ plays from can take Less like songs; and as the value of the Mix in rows (on the Auto DJ screen and in quick settings) while no server Auto DJ plays from can mix in songs.
   ///
   /// In en, this message translates to:
   /// **'Needs a newer server'**

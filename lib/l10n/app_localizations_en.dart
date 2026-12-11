@@ -5346,6 +5346,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get autoDjMatch => 'Match';
 
   @override
+  String get autoDjMixIn => 'Mix in';
+
+  @override
+  String get autoDjMixFrequentlyPlayed => 'Frequently played';
+
+  @override
+  String get autoDjMixRecentlyAdded => 'Recently added';
+
+  @override
   String get autoDjLearnFromSkips => 'Learn from skips';
 
   @override

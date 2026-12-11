@@ -5914,6 +5914,18 @@
   "@autoDjMatch": {
     "description": "Auto DJ screen: header over the rows that shape how each pick fits the music (Sonic similarity, Beat matching, Harmonic mixing)."
   },
+  "autoDjMixIn": "Mix in",
+  "@autoDjMixIn": {
+    "description": "Auto DJ screen and Auto DJ quick settings: heading over the two Mix in rows (Frequently played, Recently added), which blend those songs into Auto DJ's picks. An imperative or a short noun phrase: \"Mix in: frequently played\"."
+  },
+  "autoDjMixFrequentlyPlayed": "Frequently played",
+  "@autoDjMixFrequentlyPlayed": {
+    "description": "Auto DJ screen and Auto DJ quick settings: row under the Mix in heading, and its sheet's title. While on, some of Auto DJ's picks are steered toward the songs the user plays most."
+  },
+  "autoDjMixRecentlyAdded": "Recently added",
+  "@autoDjMixRecentlyAdded": {
+    "description": "Auto DJ screen and Auto DJ quick settings: row under the Mix in heading, and its sheet's title. While on, some of Auto DJ's picks are steered toward the songs added to the library most recently."
+  },
   "autoDjLearnFromSkips": "Learn from skips",
   "@autoDjLearnFromSkips": {
     "description": "Auto DJ screen: switch row under Sonic similarity. While it is on, a song skipped soon after it starts joins the Seeds page's Less like list."
@@ -5924,7 +5936,7 @@
   },
   "autoDjNeedsNewerServer": "Needs a newer server",
   "@autoDjNeedsNewerServer": {
-    "description": "Shown in place of the line under Learn from skips, and under the Seeds page's Less like header, while no server Auto DJ plays from can take Less like songs."
+    "description": "Shown in place of the line under Learn from skips, and under the Seeds page's Less like header, while no server Auto DJ plays from can take Less like songs; and as the value of the Mix in rows (on the Auto DJ screen and in quick settings) while no server Auto DJ plays from can mix in songs."
   },
   "autoDjSeeds": "Seeds",
   "@autoDjSeeds": {

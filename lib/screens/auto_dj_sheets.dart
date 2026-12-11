@@ -8,7 +8,8 @@
 // Sonic similarity opens a page rather than a sheet (auto_dj_seeds.dart), and
 // Drift | Stay close lives there, so the Sonic similarity sheet is its switch
 // and its match alone. Quick config applies through the same steps
-// (applySonic, applyPlayFrom) and borrows the slider (autoDjSlider).
+// (applySonic, applyPlayFrom, the mix-in setters) and borrows the slider
+// (autoDjSlider).
 
 import 'dart:async';
 
@@ -137,6 +138,19 @@ String? autoDjLearnBlocked(AppLocalizations l,
   final can = set.length > 1
       ? set.any((s) => s.lessLikeUsable)
       : home?.lessLikeUsable == true;
+  return can ? null : l.autoDjNeedsNewerServer;
+}
+
+/// Why a session on [set] run from [home] can't mix in frequently played or
+/// recently added songs, or null when it can: only a server at Auto DJ
+/// generation 2 takes the weights (Server.mixInUsable). With several
+/// servers it is enough that one taking part does; each of the others is
+/// asked without them.
+String? autoDjMixInBlocked(AppLocalizations l,
+    {required Server? home, required List<Server> set}) {
+  final can = set.length > 1
+      ? set.any((s) => s.mixInUsable)
+      : home?.mixInUsable == true;
   return can ? null : l.autoDjNeedsNewerServer;
 }
 
@@ -1051,6 +1065,74 @@ class _SonicSheetState extends State<SonicSheet> {
           label: l.autoDjSonicTitle,
           spoken: (v) => l.autoDjPercent((v * 100).round()),
           onChanged: _on ? (v) => setState(() => _match = v) : null,
+        ),
+      ),
+    );
+  }
+}
+
+// ── Mix in ─────────────────────────────────────────────────────────────
+
+/// The two pools Mix in blends into the picks.
+enum MixInPool { frequentlyPlayed, recentlyAdded }
+
+/// A mix-in's name: the Auto DJ screen's row and its sheet's title.
+String mixInTitle(AppLocalizations l, MixInPool pool) => switch (pool) {
+      MixInPool.frequentlyPlayed => l.autoDjMixFrequentlyPlayed,
+      MixInPool.recentlyAdded => l.autoDjMixRecentlyAdded,
+    };
+
+/// One mix-in's switch and its weight, the share of the picks steered
+/// toward its pool, as a percent.
+class MixInSheet extends StatefulWidget {
+  const MixInSheet({super.key, required this.pool});
+
+  final MixInPool pool;
+
+  @override
+  State<MixInSheet> createState() => _MixInSheetState();
+}
+
+class _MixInSheetState extends State<MixInSheet> {
+  final _mgr = AutoDJManager();
+  late bool _on = widget.pool == MixInPool.frequentlyPlayed
+      ? _mgr.mixFrequentlyPlayedEnabled
+      : _mgr.mixRecentlyAddedEnabled;
+  late double _weight = widget.pool == MixInPool.frequentlyPlayed
+      ? _mgr.mixFrequentlyPlayedWeight
+      : _mgr.mixRecentlyAddedWeight;
+
+  Future<void> _done() => _applyThenClose(
+      context,
+      () => widget.pool == MixInPool.frequentlyPlayed
+          ? _mgr.setMixFrequentlyPlayed(enabled: _on, weight: _weight)
+          : _mgr.setMixRecentlyAdded(enabled: _on, weight: _weight));
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final title = mixInTitle(l, widget.pool);
+    return AutoDjSheet(
+      title: title,
+      value: _on ? l.autoDjPercent((_weight * 100).round()) : l.commonOff,
+      tone: _on ? AutoDjTone.active : AutoDjTone.neutral,
+      toggle: _titleSwitch(title, _on, (v) => setState(() => _on = v),
+          key: const ValueKey('auto-dj-mix-in-switch')),
+      onDone: _done,
+      child: Opacity(
+        opacity: _on ? 1 : 0.4,
+        child: autoDjSlider(
+          key: const ValueKey('auto-dj-mix-in-slider'),
+          value: _weight,
+          min: AutoDJManager.minMixInWeight,
+          max: 1,
+          divisions: 19,
+          label: title,
+          spoken: (v) => l.autoDjPercent((v * 100).round()),
+          onChanged: _on
+              ? (v) => setState(
+                  () => _weight = AutoDJManager.snapMixInWeight(v))
+              : null,
         ),
       ),
     );

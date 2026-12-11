@@ -5087,6 +5087,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get autoDjMatch => '匹配';
 
   @override
+  String get autoDjMixIn => '混入';
+
+  @override
+  String get autoDjMixFrequentlyPlayed => '常听歌曲';
+
+  @override
+  String get autoDjMixRecentlyAdded => '最近添加';
+
+  @override
   String get autoDjLearnFromSkips => '从跳过中学习';
 
   @override

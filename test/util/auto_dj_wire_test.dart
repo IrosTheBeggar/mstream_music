@@ -147,6 +147,58 @@ void main() {
     });
   });
 
+  group('mixInParams (Auto DJ generation 2)', () {
+    Server at(int? generation) =>
+        Server('https://home.example.com', null, null, 'JWT', 'home')
+          ..autoDjGeneration = generation;
+
+    test('nothing switched on: no key at all', () {
+      expect(mixInParams(at(2)), isEmpty);
+      expect(mixInParams(at(2), frequentlyPlayed: null, recentlyAdded: null),
+          isEmpty);
+    });
+
+    test('a weight of 0 or below is off: absent, never a 0', () {
+      expect(mixInParams(at(2), frequentlyPlayed: 0, recentlyAdded: -0.5),
+          isEmpty);
+    });
+
+    test('each weight above 0 goes as its key, at generation 2 and later',
+        () {
+      expect(mixInParams(at(2), frequentlyPlayed: 0.25),
+          {'mixFrequentlyPlayed': 0.25});
+      expect(mixInParams(at(2), recentlyAdded: 0.05),
+          {'mixRecentlyAdded': 0.05});
+      expect(mixInParams(at(5), frequentlyPlayed: 0.6, recentlyAdded: 0.6),
+          {'mixFrequentlyPlayed': 0.6, 'mixRecentlyAdded': 0.6},
+          reason: 'two past 1 together are the server\'s to scale down');
+    });
+
+    test('past 1 is clamped to the server\'s ceiling', () {
+      expect(mixInParams(at(2), recentlyAdded: 1.5), {'mixRecentlyAdded': 1.0});
+    });
+
+    test('below generation 2 nothing goes: the strict schema would 400 the '
+        'pick', () {
+      for (final g in [null, 0, 1]) {
+        expect(
+            mixInParams(at(g), frequentlyPlayed: 0.25, recentlyAdded: 0.25),
+            isEmpty,
+            reason: 'generation $g');
+      }
+    });
+
+    test('needs no discovery, unlike the Less like negatives', () {
+      final s = at(2)
+        ..discoveryEnabled = false
+        ..discoveryReady = false;
+      expect(s.lessLikeUsable, isFalse);
+      expect(s.mixInUsable, isTrue);
+      expect(mixInParams(s, frequentlyPlayed: 0.25),
+          {'mixFrequentlyPlayed': 0.25});
+    });
+  });
+
   group('fanOutRecentKeys', () {
     test('the playing row, every row after it, the More like rows and the '
         'seeds', () {

@@ -5415,6 +5415,15 @@ class AppLocalizationsFr extends AppLocalizations {
   String get autoDjMatch => 'Affinité';
 
   @override
+  String get autoDjMixIn => 'Mélanger';
+
+  @override
+  String get autoDjMixFrequentlyPlayed => 'Souvent écoutés';
+
+  @override
+  String get autoDjMixRecentlyAdded => 'Ajoutés récemment';
+
+  @override
   String get autoDjLearnFromSkips => 'Apprendre des morceaux passés';
 
   @override

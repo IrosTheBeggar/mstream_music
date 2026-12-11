@@ -4,10 +4,15 @@
 // its own past that), Sonic similarity and Smart filters apply each change
 // at once, and the match slider once a drag lets go. While sonic similarity
 // runs, a Seeds row shows the newest seeds' art and opens the Seeds page.
+// Under Mix in, Frequently played and Recently added each have a switch and,
+// while on, a weight slider applied once a drag lets go; they go through
+// AutoDJManager's own setters (auto_dj.json in a scratch folder), and say
+// "Needs a newer server", unswitchable, where no server takes them.
 // The changes go out through the widget's callbacks here — the real ones
 // reach MediaManager().audioHandler, which a VM test has not got.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -62,7 +67,11 @@ void main() {
       ..sonicAnchorMode = SonicAnchorMode.rolling
       ..learnFromSkips = false
       ..moodFilterEnabled = false
-      ..moodFilter = MoodFilter.empty;
+      ..moodFilter = MoodFilter.empty
+      ..mixFrequentlyPlayedEnabled = false
+      ..mixFrequentlyPlayedWeight = AutoDJManager.defaultMixInWeight
+      ..mixRecentlyAddedEnabled = false
+      ..mixRecentlyAddedWeight = AutoDJManager.defaultMixInWeight;
   });
 
   group('AutoDjQuickConfig', () {
@@ -104,6 +113,7 @@ void main() {
         SonicDrop? drop,
         List<TrackFacts> tiles = const [],
         double textScale = 1,
+        double maxHeight = 560,
         bool settle = true}) async {
       final picked = chosen ?? [servers.first];
       await tester.pumpWidget(MaterialApp(
@@ -119,7 +129,7 @@ void main() {
             child: SizedBox(
               width: 318,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 560),
+                constraints: BoxConstraints(maxHeight: maxHeight),
                 child: AutoDjQuickConfig(
                   // Each show() a fresh one, on its main page.
                   key: UniqueKey(),
@@ -449,6 +459,229 @@ void main() {
     });
   });
 
+  group('AutoDjQuickConfig: Mix in', () {
+    final frequent =
+        find.byKey(const ValueKey('quick-config-mix-frequently-played'));
+    final recent = find.byKey(const ValueKey('quick-config-mix-recently-added'));
+    final frequentWeight =
+        find.byKey(const ValueKey('quick-config-mix-frequently-played-weight'));
+    final recentWeight =
+        find.byKey(const ValueKey('quick-config-mix-recently-added-weight'));
+    String valueOf(WidgetTester tester, String name) => tester
+        .widget<Text>(find.byKey(ValueKey('quick-config-mix-$name-value')))
+        .data!;
+
+    Server mixes(String name, {int? generation = 2}) =>
+        _server(name)..autoDjGeneration = generation;
+
+    Future<void> show(WidgetTester tester, List<Server> servers,
+        {double textScale = 1, double maxHeight = 560}) async {
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: appSupportedLocales,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 318,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: AutoDjQuickConfig(
+                  key: UniqueKey(),
+                  servers: servers,
+                  chosen: servers,
+                  home: servers.first,
+                  sitOut: (_) => null,
+                  connecting: (_) => false,
+                  // The other changes go nowhere; the mix-ins reach the
+                  // manager, as in the app.
+                  onPlayFrom: (_) async {},
+                  onSonic: ({required bool on}) async {},
+                  onMatch: (_) async {},
+                  onMood: (_) async {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    /// Runs [act], which saves through the manager, until auto_dj.json
+    /// says [key] is [value]: the save is real IO, off the fake clock.
+    Future<Map<String, dynamic>> saving(WidgetTester tester,
+        Future<void> Function() act,
+        {required String key, required Object value}) async {
+      Map<String, dynamic> saved = const {};
+      await tester.runAsync(() async {
+        await act();
+        for (var i = 0; i < 400; i++) {
+          try {
+            saved = jsonDecode(File('${scratch.path}/auto_dj.json')
+                .readAsStringSync()) as Map<String, dynamic>;
+            if (saved[key] == value) break;
+          } catch (_) {
+            // Not written yet, or caught mid-write.
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      });
+      await tester.pump();
+      return saved;
+    }
+
+    testWidgets('under its heading, after Smart filters: both off, no slider',
+        (tester) async {
+      await show(tester, [mixes('home')]);
+      expect(find.text('MIX IN'), findsOneWidget);
+      expect(find.text('Frequently played'), findsOneWidget);
+      expect(find.text('Recently added'), findsOneWidget);
+      expect(valueOf(tester, 'frequently-played'), 'Off');
+      expect(valueOf(tester, 'recently-added'), 'Off');
+      expect(tester.widget<Switch>(frequent).value, isFalse);
+      expect(tester.widget<Switch>(recent).value, isFalse);
+      expect(frequentWeight, findsNothing);
+      expect(recentWeight, findsNothing);
+
+      double top(Finder f) => tester.getTopLeft(f).dy;
+      expect(top(find.text('MIX IN')),
+          greaterThan(top(find.byKey(const ValueKey('quick-config-mood')))));
+      expect(top(find.text('All Auto DJ settings')),
+          greaterThan(top(find.text('Recently added'))));
+    });
+
+    testWidgets('a switch applies at once through the manager and shows its '
+        'slider; off hides it and keeps the weight', (tester) async {
+      mgr.mixRecentlyAddedWeight = 0.4;
+      await show(tester, [mixes('home')]);
+      var saved = await saving(tester, () => tester.tap(recent),
+          key: 'mixRecentlyAddedEnabled', value: true);
+      expect(mgr.mixRecentlyAddedEnabled, isTrue);
+      expect(mgr.mixRecentlyAddedWeight, 0.4);
+      expect(saved['mixRecentlyAddedWeight'], 0.4);
+      expect(mgr.mixFrequentlyPlayedEnabled, isFalse);
+      expect(valueOf(tester, 'recently-added'), '40%');
+      expect(tester.widget<Switch>(recent).value, isTrue);
+      expect(recentWeight, findsOneWidget);
+      expect(tester.widget<Slider>(recentWeight).min, 0.05);
+      expect(tester.widget<Slider>(recentWeight).max, 1);
+      expect(tester.widget<Slider>(recentWeight).divisions, 19);
+      expect(frequentWeight, findsNothing);
+
+      saved = await saving(tester, () => tester.tap(recent),
+          key: 'mixRecentlyAddedEnabled', value: false);
+      expect(mgr.mixRecentlyAddedEnabled, isFalse);
+      expect(mgr.mixRecentlyAddedWeight, 0.4, reason: 'kept for next time');
+      expect(saved['mixRecentlyAddedWeight'], 0.4);
+      expect(valueOf(tester, 'recently-added'), 'Off');
+      expect(recentWeight, findsNothing);
+    });
+
+    testWidgets('the weight follows a drag and applies once it lets go, '
+        'snapped', (tester) async {
+      mgr.mixFrequentlyPlayedEnabled = true;
+      await show(tester, [mixes('home')]);
+      expect(valueOf(tester, 'frequently-played'), '25%');
+      final drag = await tester.startGesture(tester.getCenter(frequentWeight));
+      await drag.moveBy(const Offset(2000, 0));
+      await tester.pump();
+      expect(valueOf(tester, 'frequently-played'), '100%',
+          reason: 'the line follows');
+      expect(mgr.mixFrequentlyPlayedWeight, 0.25,
+          reason: 'nothing applied mid-drag');
+      await saving(tester, () => drag.up(),
+          key: 'mixFrequentlyPlayedWeight', value: 1.0);
+      expect(mgr.mixFrequentlyPlayedWeight, 1.0);
+      expect(mgr.mixFrequentlyPlayedEnabled, isTrue,
+          reason: 'the switch is left as it is');
+      expect(valueOf(tester, 'frequently-played'), '100%');
+
+      // A step between the ends lands on the scale's 0.05 steps.
+      final slider = tester.widget<Slider>(frequentWeight);
+      await saving(tester, () async => slider.onChangeEnd!(0.62),
+          key: 'mixFrequentlyPlayedWeight', value: 0.6);
+      expect(mgr.mixFrequentlyPlayedWeight, 0.6);
+      expect(valueOf(tester, 'frequently-played'), '60%');
+    });
+
+    testWidgets('a change made elsewhere shows at once', (tester) async {
+      await show(tester, [mixes('home')]);
+      await tester.runAsync(
+          () => mgr.setMixFrequentlyPlayed(enabled: true, weight: 0.5));
+      await tester.pump();
+      expect(valueOf(tester, 'frequently-played'), '50%');
+      expect(frequentWeight, findsOneWidget);
+    });
+
+    for (final generation in [null, 1]) {
+      testWidgets('at generation $generation: the reason, and no switch to '
+          'flip', (tester) async {
+        // On in the manager, which a server that can't take it doesn't show.
+        mgr.mixFrequentlyPlayedEnabled = true;
+        await show(tester, [mixes('home', generation: generation)]);
+        for (final (name, row) in [
+          ('frequently-played', frequent),
+          ('recently-added', recent),
+        ]) {
+          expect(valueOf(tester, name), 'Needs a newer server');
+          expect(tester.widget<Switch>(row).onChanged, isNull);
+          expect(tester.widget<Switch>(row).value, isFalse);
+        }
+        expect(frequentWeight, findsNothing, reason: 'blocked counts as off');
+      });
+    }
+
+    testWidgets('with several servers, one at generation 2 is enough',
+        (tester) async {
+      await show(tester,
+          [mixes('home', generation: 1), mixes('office', generation: 2)]);
+      expect(valueOf(tester, 'frequently-played'), 'Off');
+      expect(tester.widget<Switch>(frequent).onChanged, isNotNull);
+    });
+
+    testWidgets('both sliders open, at three times the text: nothing clips, '
+        'and the page scrolls to All Auto DJ settings', (tester) async {
+      mgr
+        ..mixFrequentlyPlayedEnabled = true
+        ..mixRecentlyAddedEnabled = true;
+      // One server at 3×: with two, Play from's own heading row (its
+      // "2 servers") already overflows at that size, mix-ins or not.
+      for (final (servers, scale, height) in [
+        (2, 1.0, 560.0),
+        (1, 3.0, 560.0),
+        (2, 1.0, 160.0),
+        (1, 3.0, 160.0),
+      ]) {
+        await show(tester, [
+          mixes('home'),
+          if (servers > 1) mixes('office'),
+        ], textScale: scale, maxHeight: height);
+        expect(tester.takeException(), isNull, reason: '$scale× in $height');
+        expect(find.byType(AutoDjQuickConfig).evaluate().single.size!.height,
+            lessThanOrEqualTo(height));
+        final link = find.text('All Auto DJ settings');
+        await tester.scrollUntilVisible(link, 100,
+            scrollable: find
+                .descendant(
+                    of: find.byType(AutoDjQuickConfig),
+                    matching: find.byType(Scrollable))
+                .first);
+        await tester.pump();
+        expect(
+            tester.getRect(link).bottom,
+            lessThanOrEqualTo(
+                tester.getRect(find.byType(AutoDjQuickConfig)).bottom + 0.5),
+            reason: '$scale× in $height: the link scrolls into the popover');
+        expect(recentWeight, findsOneWidget);
+      }
+    });
+  });
+
   group('AutoDjSplitButton', () {
     Future<void> button(WidgetTester tester,
         {required bool above,
@@ -580,6 +813,25 @@ void main() {
           'Needs a newer server',
           reason: 'with several, the set decides, not the home');
       expect(autoDjLearnBlocked(l, home: null, set: const []),
+          'Needs a newer server');
+    });
+
+    test('mix in: a server at Auto DJ generation 2, or why not', () {
+      Server at(String n, int? g) => _server(n)..autoDjGeneration = g;
+      final two = at('two', 2);
+      final one = at('one', 1);
+      final none = at('none', null);
+      expect(autoDjMixInBlocked(l, home: two, set: [two]), isNull);
+      expect(autoDjMixInBlocked(l, home: one, set: [one]),
+          'Needs a newer server');
+      expect(autoDjMixInBlocked(l, home: none, set: [none]),
+          'Needs a newer server');
+      expect(autoDjMixInBlocked(l, home: one, set: [one, two]), isNull,
+          reason: 'one taking part takes them');
+      expect(autoDjMixInBlocked(l, home: two, set: [one, none]),
+          'Needs a newer server',
+          reason: 'with several, the set decides, not the home');
+      expect(autoDjMixInBlocked(l, home: null, set: const []),
           'Needs a newer server');
     });
   });

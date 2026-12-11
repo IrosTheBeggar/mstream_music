@@ -1,8 +1,8 @@
 // How the Auto DJ's session seeds (util/auto_dj_seeds.dart) go out on the
 // wire: the More like rows a pick can send as its positive seeds, the Less
-// like keys of a random-songs body and the servers they go to, the repeats a
-// pick across several servers passes over, and what the embeddings route
-// says about a seed.
+// like keys of a random-songs body and the servers they go to, its mix-in
+// keys, the repeats a pick across several servers passes over, and what the
+// embeddings route says about a seed.
 //
 // The rules live here, away from the handler, because AudioPlayerHandler is
 // never built in tests and most of lib/ is one import cycle with it. This
@@ -601,6 +601,26 @@ Map<String, dynamic> lessLikeParams(
       'lessLikeVectors': carried,
       'lessLikeModelId': modelId,
     },
+  };
+}
+
+/// The mix-in keys of a random-songs body for [server] (mStream Auto DJ
+/// generation 2): `mixFrequentlyPlayed` and `mixRecentlyAdded`, each the
+/// share of the picks (0..1) steered toward that pool. [frequentlyPlayed]
+/// and [recentlyAdded] are the weights switched on, null for one that is
+/// off. A key goes only for a weight above 0, and only to a server that
+/// takes it ([Server.mixInUsable]): the route's schema is strict, so an
+/// older server answers every pick carrying one with a 400. Off is an absent
+/// key, never a 0. Clamped to 1, the server's ceiling; the server scales two
+/// that add up past 1 itself. Pure; unit-tested.
+Map<String, dynamic> mixInParams(Server server,
+    {double? frequentlyPlayed, double? recentlyAdded}) {
+  if (!server.mixInUsable) return const {};
+  return {
+    if (frequentlyPlayed != null && frequentlyPlayed > 0)
+      'mixFrequentlyPlayed': frequentlyPlayed.clamp(0.0, 1.0),
+    if (recentlyAdded != null && recentlyAdded > 0)
+      'mixRecentlyAdded': recentlyAdded.clamp(0.0, 1.0),
   };
 }
 
