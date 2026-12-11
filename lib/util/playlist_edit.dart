@@ -25,6 +25,17 @@
 //
 // Every page lookup names the server as well as the playlist: two servers
 // can each have a playlist of the same name.
+//
+// Both edits are online only. While a server's library copy is being
+// browsed (Server.browseOffline) the app's other playlist writes go to the
+// outbox and are replayed later, by path — which cannot say which of two
+// copies of a file to remove, and a replayed playlist/save of a list held
+// on this phone is exactly the rewrite that drops what another device
+// added. A page opened from the copy has no row ids, so nothing is offered
+// on it; a page opened from the server and still showing when the copy
+// takes over (the server stopped answering) stops offering both, and the
+// editor refuses too rather than let a save reach the outbox. After a
+// remove the server took, the copy is brought in step from the page's rows.
 
 import 'package:material_ui/material_ui.dart';
 
@@ -54,21 +65,25 @@ enum PlaylistReorderOutcome {
 
 /// Whether [row], on the open playlist page, can be removed: a song the
 /// playlist load named by id, on the user's own server (a connected
-/// server's library has no playlist routes).
+/// server's library has no playlist routes), with the server itself being
+/// browsed and not its library copy (a remove is never queued).
 bool canRemoveFromPlaylist(DisplayItem row) =>
     row.type == 'file' &&
     row.playlistRowId != null &&
     row.server != null &&
-    !row.server!.isFederated;
+    !row.server!.isFederated &&
+    !row.server!.browseOffline;
 
 /// Whether the open playlist page [rows] can be reordered: two songs or
 /// more, every one named by id (a reorder is checked id by id against the
 /// server before it saves), on a server whose load answers every row (see
-/// [playlistReorderKnownUnsupported]).
+/// [playlistReorderKnownUnsupported]) and that is itself being browsed, not
+/// its library copy (a queued save would be replayed unchecked).
 bool canReorderPlaylist(List<DisplayItem> rows) {
   if (rows.length < 2) return false;
   final server = rows.first.server;
   if (server == null || server.isFederated) return false;
+  if (server.browseOffline) return false;
   if (playlistReorderKnownUnsupported(
       ServerVersion.tryParse(server.serverVersion))) {
     return false;
@@ -149,6 +164,9 @@ class PlaylistEditor {
   Future<bool> remove(Server server, String playlist, DisplayItem row) async {
     final id = row.playlistRowId;
     if (id == null) return false;
+    // The library copy took over after the sheet opened: a remove is never
+    // queued, and the page is left as it is.
+    if (server.browseOffline) return false;
     final key = _key(server, playlist);
     final gen = _bump(key);
 
@@ -180,6 +198,10 @@ class PlaylistEditor {
       b.pending.remove(id);
       if (ok) {
         b.base.removeWhere((r) => r.playlistRowId == id);
+        // The server now holds the base (a remove still pending is queued
+        // behind this one, not yet made): the library copy follows.
+        ApiManager().mirrorPlaylist(
+            server, playlist, [for (final r in b.base) r.data ?? r.name]);
       } else {
         b.failed = true;
       }
@@ -202,6 +224,8 @@ class PlaylistEditor {
   /// holds is unknown.
   Future<PlaylistReorderOutcome> reorder(
       Server server, String playlist, List<DisplayItem> ordered) async {
+    // The library copy is being browsed: nothing is read, saved or queued.
+    if (server.browseOffline) return PlaylistReorderOutcome.failed;
     final key = _key(server, playlist);
     final gen = _bump(key);
     var outcome = PlaylistReorderOutcome.failed;
@@ -226,6 +250,13 @@ class PlaylistEditor {
       final paths = [
         for (final r in ordered) byId[r.playlistRowId]!.data!,
       ];
+      // The copy took over while the playlist was being read: savePlaylist
+      // would queue the save for later instead of making it, unchecked by
+      // then. Not saved; the Reorder page keeps the moves.
+      if (server.browseOffline) {
+        appLog('[playlist] reorder "$playlist": offline now; not saved');
+        return;
+      }
       try {
         await ApiManager().savePlaylist(server, playlist, paths);
       } catch (err) {

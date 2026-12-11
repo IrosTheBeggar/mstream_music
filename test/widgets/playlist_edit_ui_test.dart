@@ -392,4 +392,22 @@ void main() {
       await close(tester);
     });
   });
+
+  // Beside the library copy (test/singletons/playlist_edit_offline_test.dart
+  // has the rules): a page opened from the server stays up when the copy
+  // takes over, its rows still holding their ids.
+  testWidgets('once the library copy is being browsed, a page opened from '
+      'the server offers neither', (tester) async {
+    fake.seed('Mix', ['music/a.mp3', 'music/b.mp3']);
+    await fake.run(() async {
+      await openPlaylist(tester, 'Mix');
+      h.home.browseOffline = true; // the server stopped answering
+      await hold(tester, find.text('a.mp3'));
+      expect(find.text('Play now'), findsOneWidget);
+      expect(_remove, findsNothing);
+      expect(_reorder, findsNothing);
+      h.home.browseOffline = false;
+      await close(tester);
+    });
+  });
 }

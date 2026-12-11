@@ -1300,6 +1300,106 @@ class AppLocalizationsPt extends AppLocalizations {
       'Salvo em uma pasta do cartão SD que você escolher. Pode ficar indisponível se o cartão for removido. Alguns dispositivos não permitem que apps gravem em cartões SD — se a seleção de pasta continuar falhando, use Permanente ou Local do app.';
 
   @override
+  String get mirrorRootLabel => 'Pasta da cópia local (opcional)';
+
+  @override
+  String get mirrorRootHelp =>
+      'Uma pasta que já contém uma cópia desta biblioteca, mantida sincronizada por outra ferramenta (Syncthing, rclone, um NAS). Os arquivos encontrados nela são reproduzidos a partir do disco. O app nunca grava nela.';
+
+  @override
+  String get libraryCopyTitle => 'Cópia da biblioteca';
+
+  @override
+  String get libraryCopyKeepSection =>
+      'Manter uma cópia completa neste dispositivo';
+
+  @override
+  String get libraryCopyKeepHelp =>
+      'Cada faixa é baixada na qualidade original e mantida sincronizada: arquivos novos chegam, os alterados são substituídos e os excluídos no servidor vão para uma lixeira por um tempo.';
+
+  @override
+  String get libraryCopyUnsupported =>
+      'Este servidor não oferece sincronização da biblioteca. É necessário o mStream 6.27 ou mais recente.';
+
+  @override
+  String get libraryCopyNoLibraries =>
+      'Nenhuma biblioteca informada ainda — abra o servidor uma vez e volte.';
+
+  @override
+  String get libraryCopyNeverSynced => 'Ainda não sincronizado';
+
+  @override
+  String libraryCopyStatus(String when, int files, String size) {
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files arquivos',
+      one: '$files arquivo',
+      zero: '0 arquivos',
+    );
+    return 'Última sincronização $when · $_temp0 · $size';
+  }
+
+  @override
+  String libraryCopySyncing(int done, int total) {
+    return 'Sincronizando… $done de $total';
+  }
+
+  @override
+  String get libraryCopyPreparing => 'Verificando o servidor…';
+
+  @override
+  String get libraryCopyWaitingServer =>
+      'Aguardando o servidor converter alguns arquivos';
+
+  @override
+  String get libraryCopySyncNow => 'Sincronizar agora';
+
+  @override
+  String libraryCopyFailed(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: '$n arquivos falharam',
+      one: '$n arquivo falhou',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get libraryCopyFailedTitle => 'Arquivos com falha';
+
+  @override
+  String libraryCopyLastRunError(String error) {
+    return 'A última sincronização falhou: $error';
+  }
+
+  @override
+  String get libraryCopyRetention => 'Manter os arquivos excluídos por';
+
+  @override
+  String libraryCopyRetentionDays(int n) {
+    return '$n dias';
+  }
+
+  @override
+  String get libraryCopyRetentionForever => 'Para sempre';
+
+  @override
+  String get libraryCopyWifiOnly => 'Somente Wi-Fi';
+
+  @override
+  String get libraryCopyDesktopNote =>
+      'Sincroniza enquanto o app estiver aberto.';
+
+  @override
+  String get offlineBrowseUnavailable =>
+      'Ainda não há índice da biblioteca — sincronize uma vez enquanto o servidor estiver acessível.';
+
+  @override
+  String get offlineChip => 'Cópia offline';
+
+  @override
   String get storageChooseFolder => 'Escolher pasta';
 
   @override
@@ -7103,4 +7203,84 @@ class AppLocalizationsPt extends AppLocalizations {
   String playlistReorderGrip(String title) {
     return 'Arraste para mover $title';
   }
+
+  @override
+  String get keepOffline => 'Manter offline';
+
+  @override
+  String get keepOfflineOn => 'Mantido offline';
+
+  @override
+  String get keepOfflineHelp =>
+      'Baixado e mantido sincronizado neste dispositivo.';
+
+  @override
+  String get keepRatedTitle => 'Manter faixas avaliadas offline';
+
+  @override
+  String keepRatedStars(int n) {
+    return '$n estrelas ou mais';
+  }
+
+  @override
+  String get keepRatedFiveStars => '5 estrelas';
+
+  @override
+  String get keptOfflineSection => 'Também mantido offline';
+
+  @override
+  String get keptOfflineNone =>
+      'Nada ainda. \"Manter offline\" fica nos álbuns, artistas, playlists e pastas.';
+
+  @override
+  String get keepQualityTitle => 'Qualidade dos itens mantidos';
+
+  @override
+  String get keepQualityHelp =>
+      'Álbuns, artistas, playlists, pastas e músicas avaliadas mantidos offline são armazenados nesta qualidade. As cópias da biblioteca inteira sempre mantêm os arquivos originais.';
+
+  @override
+  String get keepQualityOriginal => 'Arquivos originais';
+
+  @override
+  String keepQualityTier(String codec, int kbps) {
+    return '$codec · $kbps kbps';
+  }
+
+  @override
+  String get browserSectionOffline => 'Offline';
+
+  @override
+  String get browserBrowseOffline => 'Navegar offline';
+
+  @override
+  String get browserBackOnline => 'Voltar ao modo online';
+
+  @override
+  String get browserOfflineReady => 'Cópia local';
+
+  @override
+  String get browserOfflineNone => 'Ainda sem cópia';
+
+  @override
+  String get browserOfflineOn => 'Usando a cópia local';
+
+  @override
+  String get browserOfflineAuto => 'Servidor inacessível';
+
+  @override
+  String offlineHeaderStatus(int files, String size) {
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files arquivos',
+      one: '$files arquivo',
+      zero: '0 arquivos',
+    );
+    return '$_temp0 · $size';
+  }
+
+  @override
+  String get keepFolderHelp =>
+      'Esta pasta e tudo o que ela contém, mantidos sincronizados neste dispositivo.';
 }

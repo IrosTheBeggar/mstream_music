@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import '../widgets/iroh_scanner.dart';
 import '../build_variant.dart';
@@ -22,8 +23,10 @@ import '../singletons/log_manager.dart';
 import '../singletons/app_messenger.dart';
 import '../singletons/browser_list.dart';
 import '../singletons/migration_manager.dart';
+import '../singletons/mirror_manager.dart';
 import '../singletons/downloads.dart';
 import '../theme/velvet_theme.dart';
+import '../util/format_bytes.dart';
 import 'iroh_login_screen.dart';
 
 class AddServerScreen extends StatelessWidget {
@@ -99,6 +102,9 @@ class MyCustomFormState extends State<MyCustomForm> {
   // Show/hide toggle for the password field.
   bool _obscurePassword = true;
   String? _storageBasePath;
+  // Optional read-only folder holding a copy of the library in
+  // <vpath>/<rel> shape (see Server.mirrorRoot).
+  String? _mirrorRoot;
   // Browsable volume roots derived in _detectSdCard for the folder picker.
   String? _sharedStorageRoot;
   String? _sdCardRoot;
@@ -154,6 +160,7 @@ class MyCustomFormState extends State<MyCustomForm> {
       _storageMode = s.storageMode;
       _allowSelfSigned = s.allowSelfSigned;
       _storageBasePath = s.storageBasePath;
+      _mirrorRoot = s.mirrorRoot;
       _downloadFolderCtrl.text = s.localname;
       isEdit = true;
       _editingIroh = s.isIroh;
@@ -635,7 +642,7 @@ class MyCustomFormState extends State<MyCustomForm> {
         children: [
           Padding(
             padding: EdgeInsets.fromLTRB(24, 0, 24, 12),
-            child: Text(l.storageMigrateBody(count, _formatBytes(bytes)),
+            child: Text(l.storageMigrateBody(count, formatBytes(bytes)),
                 style:
                     TextStyle(color: VelvetColors.textSecondary, fontSize: 13)),
           ),
@@ -649,7 +656,7 @@ class MyCustomFormState extends State<MyCustomForm> {
                       size: 16, color: VelvetColors.warning),
                   SizedBox(width: 6),
                   Expanded(
-                    child: Text(l.storageMigrateNoSpace(_formatBytes(free)),
+                    child: Text(l.storageMigrateNoSpace(formatBytes(free)),
                         style: TextStyle(
                             color: VelvetColors.warning, fontSize: 12)),
                   ),
@@ -689,6 +696,7 @@ class MyCustomFormState extends State<MyCustomForm> {
       ),
     );
 
+    _crossVolumeChoice = choice;
     switch (choice) {
       case 'move':
         await MigrationManager().start(oldDir.path, newDir.path, count, bytes);
@@ -709,6 +717,88 @@ class MyCustomFormState extends State<MyCustomForm> {
     }
   }
 
+  // What the user chose in the cross-volume dialog during this save, if it
+  // was shown: 'move', 'leave' or 'delete'.
+  String? _crossVolumeChoice;
+
+  // The library copy keeps more than the downloads tree: transcoded copies
+  // (media-transcoded/<tier>/<localname>), its trash and its partial
+  // transfers, all beside media/ under the same storage location. They
+  // follow a storage change like this:
+  //
+  //  - same volume: each tree is renamed into the new location, like the
+  //    downloads — instant, nothing lost;
+  //  - another volume: a rename cannot cross it, and the background mover
+  //    only knows the downloads tree. When the user chose to leave the old
+  //    files where they are, these stay too (switching back finds them
+  //    again). In every other case they are removed from the old volume:
+  //    nothing there is ever looked at again — not by the trash sweep, not
+  //    when the server is removed — so what stayed would hold its space for
+  //    good, and the next sync fetches the kept copies at the new location
+  //    either way. That includes a copy kept only at a transcoded quality,
+  //    whose downloads tree is empty and for which no question was asked.
+  //
+  // Partial transfers are never worth carrying. Best-effort throughout: the
+  // sync that follows the save reads the disk and settles the rows.
+  Future<void> _relocateCopyTrees({
+    required String oldMode,
+    required String? oldBasePath,
+    required String oldLocalname,
+    required String newMode,
+    required String? newBasePath,
+    required String newLocalname,
+  }) async {
+    final oldBase = await FileExplorer().getDownloadDir(oldMode, oldBasePath);
+    final newBase = await FileExplorer().getDownloadDir(newMode, newBasePath);
+    if (oldBase == null || newBase == null) return;
+    if (oldBase.path == newBase.path && oldLocalname == newLocalname) return;
+    final trees = <(Directory, Directory)>[]; // (from, to)
+    try {
+      final tiers = Directory(path.join(oldBase.path, 'media-transcoded'));
+      if (tiers.existsSync()) {
+        for (final t in tiers.listSync().whereType<Directory>()) {
+          trees.add((
+            Directory(path.join(t.path, oldLocalname)),
+            Directory(path.join(newBase.path, 'media-transcoded',
+                path.basename(t.path), newLocalname)),
+          ));
+        }
+      }
+    } catch (_) {}
+    trees.add((
+      Directory(path.join(oldBase.path, '.mstream-trash', oldLocalname)),
+      Directory(path.join(newBase.path, '.mstream-trash', newLocalname)),
+    ));
+    for (final (from, to) in trees) {
+      try {
+        if (!from.existsSync()) continue;
+        if (_crossVolumeChoice == 'delete') {
+          from.deleteSync(recursive: true);
+          continue;
+        }
+        // The new location already holds one: the user is pointing at an
+        // existing folder, not moving into a fresh one. Nothing is moved
+        // over it and nothing is removed — the rule the downloads follow.
+        if (to.existsSync()) continue;
+        to.parent.createSync(recursive: true);
+        try {
+          from.renameSync(to.path);
+          continue;
+        } catch (_) {
+          // Another volume.
+        }
+        if (_crossVolumeChoice != 'leave') from.deleteSync(recursive: true);
+      } catch (e) {
+        appLog('[storage] could not carry ${from.path} along: $e');
+      }
+    }
+    try {
+      final tmp =
+          Directory(path.join(oldBase.path, '.mstream-tmp', oldLocalname));
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    } catch (_) {}
+  }
+
   // One tappable option row in the cross-volume dialog.
   Widget _migrateOption(BuildContext ctx, String value, IconData icon,
       String title, String subtitle) {
@@ -721,15 +811,6 @@ class MyCustomFormState extends State<MyCustomForm> {
           style: TextStyle(color: VelvetColors.textTertiary, fontSize: 12)),
       onTap: () => Navigator.of(ctx).pop(value),
     );
-  }
-
-  String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
-    }
-    return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
 
   // Collapses a typed folder name to a single safe path segment: strips path
@@ -807,11 +888,19 @@ class MyCustomFormState extends State<MyCustomForm> {
     if (shouldUpdate) {
       final s = ServerManager().serverList[widget.editThisServer!];
       // If the storage target is changing, cancel in-flight downloads first so
-      // none land at the old location after the switch (they'd be stranded).
-      if (s.storageMode != _storageMode ||
+      // none land at the old location after the switch (they'd be stranded) —
+      // and stop a library-copy run for the same reason: it writes there too,
+      // and its files are about to move under it.
+      final storageChanging = s.storageMode != _storageMode ||
           s.storageBasePath != basePath ||
-          s.localname != folder) {
+          s.localname != folder;
+      final oldMode = s.storageMode;
+      final oldBasePath = s.storageBasePath;
+      final oldLocalname = s.localname;
+      _crossVolumeChoice = null;
+      if (storageChanging) {
         await DownloadManager().cancelAll();
+        await MirrorManager().stop(s);
       }
       // Relocate already-downloaded files before flipping the server's
       // storage pointers. Same-volume = instant atomic move; cross-volume =
@@ -828,6 +917,16 @@ class MyCustomFormState extends State<MyCustomForm> {
         if (mounted) setState(() => submitPending = false);
         return;
       }
+      if (storageChanging) {
+        await _relocateCopyTrees(
+          oldMode: oldMode,
+          oldBasePath: oldBasePath,
+          oldLocalname: oldLocalname,
+          newMode: _storageMode,
+          newBasePath: basePath,
+          newLocalname: folder,
+        );
+      }
       // Any federated server reached through this one links to it BY
       // localname, so re-point them before the rename lands or they resolve
       // against a name nothing answers to.
@@ -838,6 +937,7 @@ class MyCustomFormState extends State<MyCustomForm> {
       s.storageMode = _storageMode;
       s.allowSelfSigned = _allowSelfSigned;
       s.storageBasePath = basePath;
+      s.mirrorRoot = _mirrorRoot;
       // checkServer just logged in with the (possibly edited) credentials —
       // keep the fresh token, or every later request would still send the old
       // one (nothing else re-logs-in on a 401). Empty jwt means no login ran
@@ -851,12 +951,18 @@ class MyCustomFormState extends State<MyCustomForm> {
       // computed against the OLD location — re-check them against the new one
       // so stale "downloaded" marks correct themselves.
       BrowserManager().refreshDownloadStatus(s);
+      // The library copy's rows described the old location: a run reads the
+      // disk at the new one, takes what is there, drops what is not, and
+      // fetches what its rules still want. (While a background move runs it
+      // waits; the move's end starts it.)
+      if (storageChanging) MirrorManager().settingsChanged(s);
     } else {
       Server newServer =
           Server(lol.origin, username, password, jwt, folder);
       newServer.storageMode = _storageMode;
       newServer.allowSelfSigned = _allowSelfSigned;
       newServer.storageBasePath = basePath;
+      newServer.mirrorRoot = _mirrorRoot;
       await ServerManager().getServerPaths(newServer);
 
       await ServerManager().addServer(newServer);
@@ -993,6 +1099,34 @@ class MyCustomFormState extends State<MyCustomForm> {
       return;
     }
     setState(() => _storageBasePath = chosen);
+  }
+
+  // The mirror root is offered wherever the app can read an arbitrary
+  // folder: desktop, and the full Android flavor (all-files access — the same
+  // gate as Permanent). Never on iOS or the Play build.
+  bool get _mirrorRootOffered => Platform.isAndroid
+      ? !isPlayBuild
+      : (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+
+  Future<void> _chooseMirrorRoot() async {
+    final l = AppLocalizations.of(context);
+    String? chosen;
+    if (Platform.isAndroid) {
+      if (!await _ensureAllFilesAccess()) return;
+      final root = _sharedStorageRoot;
+      if (root == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(l.storageNoVolume)));
+        }
+        return;
+      }
+      chosen = await _browseForFolder(root);
+    } else {
+      chosen = await getDirectoryPath();
+    }
+    if (chosen == null || !mounted) return;
+    setState(() => _mirrorRoot = chosen);
   }
 
   Future<bool> _isWritable(String dirPath) async {
@@ -2301,6 +2435,64 @@ class MyCustomFormState extends State<MyCustomForm> {
                           ? VelvetColors.textTertiary
                           : VelvetColors.textPrimary,
                       fontSize: 12),
+                ),
+              ],
+              // Mirror root: a folder some other tool keeps in sync with the
+              // library. Read-only for the app; files found there play from
+              // disk and get the downloaded badge.
+              if (_mirrorRootOffered) ...[
+                SizedBox(height: 16),
+                Text(l.mirrorRootLabel,
+                    style: TextStyle(
+                        color: VelvetColors.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600)),
+                SizedBox(height: 6),
+                Text(
+                  l.mirrorRootHelp,
+                  style:
+                      TextStyle(color: VelvetColors.textTertiary, fontSize: 11),
+                ),
+                SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: VelvetColors.textPrimary,
+                      side: BorderSide(color: VelvetColors.border2),
+                      padding:
+                          EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(VelvetColors.radiusSmall),
+                      ),
+                    ),
+                    icon: Icon(Icons.folder_open, size: 18),
+                    label: Text(l.storageChooseFolder),
+                    onPressed: submitPending ? null : _chooseMirrorRoot,
+                  ),
+                ),
+                SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _mirrorRoot ?? l.storageNoFolderChosen,
+                        style: TextStyle(
+                            color: _mirrorRoot == null
+                                ? VelvetColors.textTertiary
+                                : VelvetColors.textPrimary,
+                            fontSize: 12),
+                      ),
+                    ),
+                    if (_mirrorRoot != null)
+                      TextButton(
+                        onPressed: submitPending
+                            ? null
+                            : () => setState(() => _mirrorRoot = null),
+                        child: Text(l.clear),
+                      ),
+                  ],
                 ),
               ],
               // No download-folder field on either flavor. The per-server
